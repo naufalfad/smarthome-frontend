@@ -1,4 +1,6 @@
 export type ObjectCategory =
+  | 'DOOR'
+  | 'WINDOW'
   | 'LIVING_ROOM'
   | 'BEDROOM'
   | 'KITCHEN'

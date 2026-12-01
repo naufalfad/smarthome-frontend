@@ -19,10 +19,12 @@ import {
   ChevronsDown,
   Info,
   X,
+  Magnet,
 } from 'lucide-react';
 import { Button } from '../ui/button';
 import { Badge } from '../ui/badge';
 import { FloorPlan, FloorPlanObject, Room } from '../../types/floor-plan';
+import { isOpeningObject, snapOpeningToNearestWall } from '../../utils/wall-snapping';
 
 interface ObjectInspectorPanelProps {
   floorPlan: FloorPlan | null;
@@ -233,6 +235,96 @@ export const ObjectInspectorPanel: React.FC<ObjectInspectorPanelProps> = ({
                 </div>
               </div>
             </div>
+
+            {/* Penyelarasan Dinding & Smart Wall Snap (Doors & Windows) */}
+            {(() => {
+              const { isDoor, isWindow } = isOpeningObject(selectedObject);
+              if (!isDoor && !isWindow) return null;
+
+              const handleSnapToWall = () => {
+                const snap = snapOpeningToNearestWall(selectedObject, rooms, 160, true);
+                if (snap.isSnapped) {
+                  onUpdateObject(selectedObject.id, {
+                    x: snap.snappedX,
+                    y: snap.snappedY,
+                    rotation: snap.snappedRotation,
+                  });
+                }
+              };
+
+              const handleSetRotationAndSnap = (targetRot: number) => {
+                const updatedObj = { ...selectedObject, rotation: targetRot };
+                const snap = snapOpeningToNearestWall(updatedObj, rooms, 120, false);
+                if (snap.isSnapped) {
+                  onUpdateObject(selectedObject.id, {
+                    x: snap.snappedX,
+                    y: snap.snappedY,
+                    rotation: targetRot,
+                  });
+                } else {
+                  onUpdateObject(selectedObject.id, {
+                    rotation: targetRot,
+                  });
+                }
+              };
+
+              return (
+                <div className="p-3 rounded-2xl bg-purple-50/70 border border-purple-200/80 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-purple-900 flex items-center gap-1.5">
+                      <Magnet className="w-3.5 h-3.5 text-purple-600" />
+                      <span>Penyelarasan Dinding</span>
+                    </span>
+                    <Badge variant="outline" className="text-[9px] bg-purple-100/60 text-purple-700 border-purple-300">
+                      Auto-Snap CAD
+                    </Badge>
+                  </div>
+
+                  {/* 1-Click Magnetic Snap Button */}
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="purple"
+                    onClick={handleSnapToWall}
+                    className="w-full h-8 text-xs font-bold shadow-sm flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Magnet className="w-3.5 h-3.5" />
+                    <span>Tempel ke Dinding Terdekat</span>
+                  </Button>
+
+                  {/* 4 Quick Cardinal Orientation Presets */}
+                  <div>
+                    <span className="text-[10px] text-purple-700 font-semibold block mb-1">
+                      Arah Hadap Standar:
+                    </span>
+                    <div className="grid grid-cols-4 gap-1">
+                      {[
+                        { rot: 0, label: '0° Atas' },
+                        { rot: 90, label: '90° Kanan' },
+                        { rot: 180, label: '180° Bwh' },
+                        { rot: 270, label: '270° Kiri' },
+                      ].map((item) => {
+                        const isCur = Math.round(selectedObject.rotation || 0) % 360 === item.rot;
+                        return (
+                          <button
+                            key={item.rot}
+                            type="button"
+                            onClick={() => handleSetRotationAndSnap(item.rot)}
+                            className={`py-1 px-1 rounded-lg text-[10px] font-mono font-bold transition-all border cursor-pointer ${
+                              isCur
+                                ? 'bg-purple-600 text-white border-purple-700 shadow-sm'
+                                : 'bg-white hover:bg-purple-100 text-purple-800 border-purple-200'
+                            }`}
+                          >
+                            {item.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* Rotation */}
             <div>

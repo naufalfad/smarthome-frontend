@@ -34,6 +34,15 @@ export function sanitizeSvg(rawSvg: string | null | undefined): string {
 }
 
 /**
+ * Extracts viewBox from raw SVG or returns default '0 0 100 100'.
+ */
+export function extractSvgViewBox(rawSvg: string | null | undefined): string {
+  if (!rawSvg || typeof rawSvg !== 'string') return '0 0 100 100';
+  const match = rawSvg.match(/viewBox=["']([^"']+)["']/i);
+  return match ? match[1] : '0 0 100 100';
+}
+
+/**
  * Sanitizes and strips outer <svg> wrapper tag to safely embed inside an existing <svg> element.
  */
 export function sanitizeSvgInner(rawSvg: string | null | undefined): string {

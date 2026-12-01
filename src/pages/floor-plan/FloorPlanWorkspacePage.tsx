@@ -216,9 +216,13 @@ export const FloorPlanWorkspacePage: React.FC = () => {
   const [calibrationPoint1, setCalibrationPoint1] = useState<{ x: number; y: number } | null>(null);
   const [calibrationPoint2, setCalibrationPoint2] = useState<{ x: number; y: number } | null>(null);
 
-  // Undo / Redo History Stacks
-  const [history, setHistory] = useState<FloorPlanObject[][]>([]);
-  const [future, setFuture] = useState<FloorPlanObject[][]>([]);
+  // Undo / Redo History Stacks (Stores both objects and rooms!)
+  interface WorkspaceHistorySnapshot {
+    objects: FloorPlanObject[];
+    rooms: Room[];
+  }
+  const [history, setHistory] = useState<WorkspaceHistorySnapshot[]>([]);
+  const [future, setFuture] = useState<WorkspaceHistorySnapshot[]>([]);
 
   // Debounce ref for auto-saving mutations
   const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -405,7 +409,7 @@ export const FloorPlanWorkspacePage: React.FC = () => {
 
           const plan = await floorPlanApi.getPlanByFloor(targetFloor.id);
           setFloorPlan(plan);
-          setHistory([plan.objects || []]);
+          setHistory([{ objects: plan.objects || [], rooms: [] }]);
           await loadRooms(targetFloor.id);
           await loadDevices(plan.id);
           refreshPublishStatus(targetHouse.id);
@@ -470,7 +474,7 @@ export const FloorPlanWorkspacePage: React.FC = () => {
 
       const plan = await floorPlanApi.getPlanByFloor(floor.id);
       setFloorPlan(plan);
-      setHistory([plan.objects || []]);
+      setHistory([{ objects: plan.objects || [], rooms: rooms || [] }]);
       setFuture([]);
       await loadRooms(floor.id);
       await loadDevices(plan.id);
@@ -851,8 +855,15 @@ export const FloorPlanWorkspacePage: React.FC = () => {
   // OBJECT MANAGEMENT (FURNITURE)
   // =========================================================================
 
-  const pushHistory = (newObjects: FloorPlanObject[]) => {
-    setHistory((prev) => [...prev.slice(-25), newObjects]);
+  const pushHistory = (snapshot: { objects?: FloorPlanObject[]; rooms?: Room[] }) => {
+    setHistory((prev) => {
+      const last = prev[prev.length - 1];
+      const newSnap: WorkspaceHistorySnapshot = {
+        objects: snapshot.objects ?? (last?.objects || floorPlan?.objects || []),
+        rooms: snapshot.rooms ?? (last?.rooms || rooms || []),
+      };
+      return [...prev.slice(-30), newSnap];
+    });
     setFuture([]);
   };
 
@@ -888,7 +899,7 @@ export const FloorPlanWorkspacePage: React.FC = () => {
 
       const nextObjects = [...(floorPlan.objects || []), newObj];
       setFloorPlan((prev) => (prev ? { ...prev, objects: nextObjects } : null));
-      pushHistory(nextObjects);
+      pushHistory({ objects: nextObjects });
       setSelectedObjectId(newObj.id);
       setSelectedDeviceId(null);
       setSelectedRoomId(null);
@@ -905,6 +916,9 @@ export const FloorPlanWorkspacePage: React.FC = () => {
     updates: Partial<FloorPlanObject>
   ) => {
     if (!floorPlan) return;
+
+    // Push previous state to history
+    pushHistory({ objects: floorPlan.objects || [] });
 
     const nextObjects = (floorPlan.objects || []).map((o) =>
       o.id === objectId ? { ...o, ...updates } : o
@@ -932,7 +946,7 @@ export const FloorPlanWorkspacePage: React.FC = () => {
       await floorPlanApi.deleteObject(floorPlan.id, objectId);
       const nextObjects = (floorPlan.objects || []).filter((o) => o.id !== objectId);
       setFloorPlan((prev) => (prev ? { ...prev, objects: nextObjects } : null));
-      pushHistory(nextObjects);
+      pushHistory({ objects: nextObjects });
       if (selectedObjectId === objectId) setSelectedObjectId(null);
       setSaveStatus('SAVED');
     } catch (err) {
@@ -951,7 +965,7 @@ export const FloorPlanWorkspacePage: React.FC = () => {
       const duplicated = await floorPlanApi.duplicateObject(floorPlan.id, target.id);
       const nextObjects = [...floorPlan.objects, duplicated];
       setFloorPlan((prev) => (prev ? { ...prev, objects: nextObjects } : null));
-      pushHistory(nextObjects);
+      pushHistory({ objects: nextObjects });
       setSelectedObjectId(duplicated.id);
       setSaveStatus('SAVED');
     } catch (err) {
@@ -1159,6 +1173,14 @@ export const FloorPlanWorkspacePage: React.FC = () => {
   ) => {
     setSaveStatus('SAVING');
     try {
+      // Save current state into history so user can Undo!
+      pushHistory({
+        objects: floorPlan?.objects || [],
+        rooms: rooms.map((r) => ({
+          ...r,
+          polygonCoordinates: r.polygonCoordinates ? r.polygonCoordinates.map((p) => ({ ...p })) : null,
+        })),
+      });
       // Clean and sanitize points before sending
       let cleanPoints = points
         .filter((p) => p && typeof p.x === 'number' && typeof p.y === 'number' && Number.isFinite(p.x) && Number.isFinite(p.y))
@@ -1297,31 +1319,140 @@ export const FloorPlanWorkspacePage: React.FC = () => {
     }
   };
 
-  // Undo / Redo
-  const handleUndo = () => {
+  // Undo / Redo (Handles BOTH Objects AND Room Polygons!)
+  const handleUndo = async () => {
     if (history.length <= 1 || !floorPlan) return;
     const current = history[history.length - 1];
     const previous = history[history.length - 2];
     setHistory((prev) => prev.slice(0, prev.length - 1));
     setFuture((prev) => [current, ...prev]);
-    setFloorPlan({ ...floorPlan, objects: previous });
-    floorPlanApi.batchUpdateObjects(
-      floorPlan.id,
-      previous.map((o) => ({ id: o.id, x: o.x, y: o.y, width: o.width, height: o.height, rotation: o.rotation }))
-    );
+
+    // 1. Restore Objects if changed
+    if (JSON.stringify(current.objects) !== JSON.stringify(previous.objects)) {
+      setFloorPlan({ ...floorPlan, objects: previous.objects });
+      try {
+        await floorPlanApi.batchUpdateObjects(
+          floorPlan.id,
+          previous.objects.map((o) => ({
+            id: o.id,
+            x: o.x,
+            y: o.y,
+            width: o.width,
+            height: o.height,
+            rotation: o.rotation,
+          }))
+        );
+      } catch (e) {
+        console.warn('Undo batchUpdateObjects error:', e);
+      }
+    }
+
+    // 2. Restore Rooms if changed
+    if (JSON.stringify(current.rooms) !== JSON.stringify(previous.rooms)) {
+      setRooms(previous.rooms);
+      for (const prevRoom of previous.rooms) {
+        const curRoom = current.rooms.find((r) => r.id === prevRoom.id);
+        if (
+          curRoom &&
+          JSON.stringify(curRoom.polygonCoordinates) !== JSON.stringify(prevRoom.polygonCoordinates) &&
+          prevRoom.polygonCoordinates &&
+          prevRoom.polygonCoordinates.length >= 3
+        ) {
+          try {
+            await roomApi.updateRoomPolygon(prevRoom.id, prevRoom.polygonCoordinates);
+          } catch (rErr) {
+            console.warn(`Undo updateRoomPolygon error for room ${prevRoom.id}:`, rErr);
+          }
+        }
+      }
+    }
+
+    setSaveStatus('SAVED');
   };
 
-  const handleRedo = () => {
+  const handleRedo = async () => {
     if (future.length === 0 || !floorPlan) return;
     const next = future[0];
+    const current = history[history.length - 1];
     setFuture((prev) => prev.slice(1));
     setHistory((prev) => [...prev, next]);
-    setFloorPlan({ ...floorPlan, objects: next });
-    floorPlanApi.batchUpdateObjects(
-      floorPlan.id,
-      next.map((o) => ({ id: o.id, x: o.x, y: o.y, width: o.width, height: o.height, rotation: o.rotation }))
-    );
+
+    // 1. Restore Objects if changed
+    if (JSON.stringify(current?.objects) !== JSON.stringify(next.objects)) {
+      setFloorPlan({ ...floorPlan, objects: next.objects });
+      try {
+        await floorPlanApi.batchUpdateObjects(
+          floorPlan.id,
+          next.objects.map((o) => ({
+            id: o.id,
+            x: o.x,
+            y: o.y,
+            width: o.width,
+            height: o.height,
+            rotation: o.rotation,
+          }))
+        );
+      } catch (e) {
+        console.warn('Redo batchUpdateObjects error:', e);
+      }
+    }
+
+    // 2. Restore Rooms if changed
+    if (JSON.stringify(current?.rooms) !== JSON.stringify(next.rooms)) {
+      setRooms(next.rooms);
+      for (const nextRoom of next.rooms) {
+        const curRoom = current?.rooms.find((r) => r.id === nextRoom.id);
+        if (
+          curRoom &&
+          JSON.stringify(curRoom.polygonCoordinates) !== JSON.stringify(nextRoom.polygonCoordinates) &&
+          nextRoom.polygonCoordinates &&
+          nextRoom.polygonCoordinates.length >= 3
+        ) {
+          try {
+            await roomApi.updateRoomPolygon(nextRoom.id, nextRoom.polygonCoordinates);
+          } catch (rErr) {
+            console.warn(`Redo updateRoomPolygon error for room ${nextRoom.id}:`, rErr);
+          }
+        }
+      }
+    }
+
+    setSaveStatus('SAVED');
   };
+
+  // Global Keyboard Shortcuts (Ctrl+Z: Undo, Ctrl+Y or Ctrl+Shift+Z: Redo)
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      const isMac = navigator.platform.toUpperCase().indexOf('MAC') >= 0;
+      const cmdOrCtrl = isMac ? e.metaKey : e.ctrlKey;
+
+      if (cmdOrCtrl && (e.key === 'z' || e.key === 'Z')) {
+        e.preventDefault();
+        if (e.shiftKey) {
+          handleRedo();
+        } else {
+          handleUndo();
+        }
+      } else if (cmdOrCtrl && (e.key === 'y' || e.key === 'Y')) {
+        e.preventDefault();
+        handleRedo();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [handleUndo, handleRedo]);
 
   const handleChangeToolMode = (mode: ToolMode) => {
     setToolMode(mode);

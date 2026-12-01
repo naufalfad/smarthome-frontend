@@ -10,6 +10,8 @@ interface ObjectLibraryPanelProps {
 
 const CATEGORIES: { key: string; label: string }[] = [
   { key: 'ALL', label: 'Semua' },
+  { key: 'DOOR', label: '🚪 Pintu' },
+  { key: 'WINDOW', label: '🪟 Jendela' },
   { key: 'LIVING_ROOM', label: 'Living Room' },
   { key: 'BEDROOM', label: 'Bedroom' },
   { key: 'KITCHEN', label: 'Kitchen' },

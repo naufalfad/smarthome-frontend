@@ -36,6 +36,7 @@ import { IoTDevice } from '../../types/device';
 import { DashboardRoom } from '../../types/dashboard';
 import { catalog3dApi } from '../../services/catalog-3d.api';
 import { getPolygonVisualCenter } from '../../utils/polygon-label';
+import { getRotatedFrameCenter } from '../../utils/wall-snapping';
 
 // ============================================================================
 // TYPES & PROPS
@@ -232,6 +233,9 @@ const CameraRig: React.FC<CameraRigProps> = ({
   );
 };
 
+
+
+
 // ============================================================================
 // GLB MODEL SAFE LOADER & NORMALIZER
 // ============================================================================
@@ -264,6 +268,9 @@ const GlbRenderer: React.FC<GlbRendererProps> = ({
     </GlbErrorBoundary>
   );
 };
+
+
+
 
 const GlbPrimitive: React.FC<{
   url: string;
@@ -395,6 +402,780 @@ const FurnitureMesh: React.FC<FurnitureMeshProps> = ({ object, to3DX, to3DZ, sca
 };
 
 // ============================================================================
+// PROCEDURAL 3D ARCHITECTURAL DOOR ASSEMBLY (INTERACTIVE SWING & SMART LOCK)
+// ============================================================================
+
+interface DoorMeshProps {
+  object: FloorPlanObject;
+  to3DX: (x: number) => number;
+  to3DZ: (y: number) => number;
+  scale: number;
+  devices?: IoTDevice[];
+  viewBoxWidth?: number;
+  viewBoxHeight?: number;
+}
+
+// ----------------------------------------------------------------------------
+// SLIDING DOOR: PRECISE DUAL-TRACK & OVERLAPPING GLASS SASH PANELS
+// ----------------------------------------------------------------------------
+
+interface SlidingDoorMeshProps {
+  object: FloorPlanObject;
+  to3DX: (x: number) => number;
+  to3DZ: (y: number) => number;
+  scale: number;
+  hasSmartLock: boolean;
+  isDeviceLocked?: boolean;
+}
+
+const SlidingDoorMesh: React.FC<SlidingDoorMeshProps> = ({
+  object,
+  to3DX,
+  to3DZ,
+  scale,
+  hasSmartLock,
+}) => {
+  const [isOpen, setIsOpen] = useState<boolean>(false);
+  const [hovered, setHovered] = useState<boolean>(false);
+  const slidingPanelRef = useRef<THREE.Group>(null);
+  const currentOffsetRef = useRef<number>(0);
+
+  const objW = object.width || 150;
+  const objH = object.height || 30;
+
+  // Center of door in 2D taking into account rotation
+  const frameCenter = getRotatedFrameCenter(object);
+  const posX = to3DX(frameCenter.x);
+  const posZ = to3DZ(frameCenter.y);
+  const rotY = -((object.rotation || 0) * Math.PI) / 180;
+
+  // Exact Architectural Dimensions
+  const ppmScale = scale && scale > 10 ? scale : 50;
+  const doorWidth = Math.max(1.0, objW / ppmScale);
+  const doorHeight = 2.1; // 2100mm standard height
+  const wallThickness = 0.14; // Matches wall thickness 0.12 + 0.02 casing trim
+
+  // Outer Frame (Kusen) Profiles
+  const jambW = 0.05; // 50mm vertical side posts
+  const topTrackH = 0.06; // 60mm top header housing dual guide channels
+  const sillH = 0.02; // 20mm low-profile bottom threshold sill
+
+  // Clear Interior Opening inside the frame
+  const openW = Math.max(0.6, doorWidth - jambW * 2);
+  const openH = doorHeight - topTrackH - sillH;
+
+  // Sashes (Daun Pintu Geser): overlap 40mm at center meeting stile
+  const overlap = 0.04;
+  const sashW = (openW + overlap) / 2;
+  // Sash enters top channel by 12mm; bottom has 2mm roller clearance above sill
+  const sashH = openH + 0.012;
+  const sashCenterY = sillH + 0.002 + sashH / 2;
+
+  // Frame Stiles & Rails of Each Sash
+  const sashStileW = 0.055; // 55mm vertical aluminum frame
+  const sashTopRailH = 0.055; // 55mm top horizontal aluminum frame
+  const sashBottomRailH = 0.085; // 85mm heavy-duty bottom kick rail
+  const sashThickness = 0.034; // 34mm sash thickness
+
+  // Glass dimensions inside sash
+  const glassW = Math.max(0.1, sashW - sashStileW * 2);
+  const glassH = Math.max(0.1, sashH - sashTopRailH - sashBottomRailH);
+  const glassCenterY = (sashBottomRailH - sashTopRailH) / 2;
+
+  // Track Centerlines along Z axis (Dual Track)
+  const trackZ1 = -0.026; // Rear track for Fixed Sash
+  const trackZ2 = 0.026; // Front track for Active Sliding Sash
+
+  // Horizontal Positions (X axis)
+  // When Closed:
+  // Fixed Sash: left edge aligns flush with inner face of left jamb (-openW / 2)
+  const fixedPosX = -(openW - overlap) / 4;
+  // Active Sash: right edge aligns flush with inner face of right jamb (+openW / 2)
+  const activeClosedPosX = (openW - overlap) / 4;
+
+  // Travel distance: Active sash slides to the left until it stacks in front of Fixed Sash
+  const maxTravel = (openW - overlap) / 2 - 0.015;
+
+  // Colors: Modern Architectural Anodized Aluminum with Crisp Highlights
+  const casingColor = '#475569'; // Slate-600 refined casing
+  const sashColor = '#334155'; // Slate-700 solid sash frame
+  const railColor = '#E2E8F0'; // Bright stainless steel runner rail
+
+  // Smooth sliding animation
+  useFrame((_, delta) => {
+    if (!slidingPanelRef.current) return;
+    const targetOffset = isOpen ? -maxTravel : 0;
+    currentOffsetRef.current = THREE.MathUtils.damp(
+      currentOffsetRef.current,
+      targetOffset,
+      9,
+      delta
+    );
+    slidingPanelRef.current.position.x = activeClosedPosX + currentOffsetRef.current;
+  });
+
+  return (
+    <group
+      position={[posX, 0, posZ]}
+      rotation={[0, rotY, 0]}
+      onClick={(e) => {
+        e.stopPropagation();
+        setIsOpen(!isOpen);
+      }}
+      onPointerOver={(e) => {
+        e.stopPropagation();
+        setHovered(true);
+        document.body.style.cursor = 'pointer';
+      }}
+      onPointerOut={(e) => {
+        e.stopPropagation();
+        setHovered(false);
+        document.body.style.cursor = 'default';
+      }}
+    >
+      {/* 1. MASTER OUTER FRAME (KUSEN ALUMINIUM PRESISI TINGGI) */}
+      <group>
+        {/* Left Jamb Post */}
+        <mesh position={[-doorWidth / 2 + jambW / 2, doorHeight / 2, 0]} castShadow>
+          <boxGeometry args={[jambW, doorHeight, wallThickness]} />
+          <meshStandardMaterial color={casingColor} roughness={0.3} metalness={0.5} />
+        </mesh>
+        {/* Right Jamb Post with Lock Strike Channel */}
+        <mesh position={[doorWidth / 2 - jambW / 2, doorHeight / 2, 0]} castShadow>
+          <boxGeometry args={[jambW, doorHeight, wallThickness]} />
+          <meshStandardMaterial color={casingColor} roughness={0.3} metalness={0.5} />
+        </mesh>
+        {/* Top Header Track Box */}
+        <mesh position={[0, doorHeight - topTrackH / 2, 0]} castShadow>
+          <boxGeometry args={[openW, topTrackH, wallThickness]} />
+          <meshStandardMaterial color={casingColor} roughness={0.3} metalness={0.5} />
+        </mesh>
+        {/* Bottom Sill / Threshold Box */}
+        <mesh position={[0, sillH / 2, 0]}>
+          <boxGeometry args={[openW, sillH, wallThickness]} />
+          <meshStandardMaterial color={sashColor} roughness={0.35} metalness={0.5} />
+        </mesh>
+        {/* Bottom Stainless Guide Runner Rails (Dual Rail) */}
+        <mesh position={[0, sillH + 0.002, trackZ1]}>
+          <boxGeometry args={[openW, 0.004, 0.012]} />
+          <meshStandardMaterial color={railColor} roughness={0.2} metalness={0.88} />
+        </mesh>
+        <mesh position={[0, sillH + 0.002, trackZ2]}>
+          <boxGeometry args={[openW, 0.004, 0.012]} />
+          <meshStandardMaterial color={railColor} roughness={0.2} metalness={0.88} />
+        </mesh>
+      </group>
+
+      {/* 2. PANEL 1: FIXED SASH (PANEL STATIS DI KIRI / REAR TRACK) */}
+      <group position={[fixedPosX, sashCenterY, trackZ1]}>
+        {/* Left Vertical Stile */}
+        <mesh position={[-sashW / 2 + sashStileW / 2, 0, 0]} castShadow receiveShadow>
+          <boxGeometry args={[sashStileW, sashH, sashThickness]} />
+          <meshStandardMaterial color={sashColor} roughness={0.3} metalness={0.6} />
+        </mesh>
+        {/* Right Vertical Stile */}
+        <mesh position={[sashW / 2 - sashStileW / 2, 0, 0]} castShadow receiveShadow>
+          <boxGeometry args={[sashStileW, sashH, sashThickness]} />
+          <meshStandardMaterial color={sashColor} roughness={0.3} metalness={0.6} />
+        </mesh>
+        {/* Top Horizontal Rail */}
+        <mesh position={[0, sashH / 2 - sashTopRailH / 2, 0]} castShadow receiveShadow>
+          <boxGeometry args={[sashW - sashStileW * 2, sashTopRailH, sashThickness]} />
+          <meshStandardMaterial color={sashColor} roughness={0.3} metalness={0.6} />
+        </mesh>
+        {/* Bottom Kick Rail (Heavy-duty profile) */}
+        <mesh position={[0, -sashH / 2 + sashBottomRailH / 2, 0]} castShadow receiveShadow>
+          <boxGeometry args={[sashW - sashStileW * 2, sashBottomRailH, sashThickness]} />
+          <meshStandardMaterial color={casingColor} roughness={0.32} metalness={0.65} />
+        </mesh>
+
+        {/* Double-Glazed Translucent Glass Pane (VISIBLE & TRANSLUCENT) */}
+        <mesh position={[0, glassCenterY, 0]}>
+          <boxGeometry args={[glassW + 0.01, glassH + 0.01, 0.014]} />
+          <meshPhysicalMaterial
+            color="#BAE6FD"
+            transparent
+            opacity={0.36}
+            roughness={0.05}
+            metalness={0.1}
+            transmission={0.88}
+            ior={1.5}
+            reflectivity={0.6}
+          />
+        </mesh>
+        {/* Diagonal Architectural Glass Glint Highlight */}
+        <mesh position={[0, glassCenterY, 0.008]} rotation={[0, 0, Math.PI / 4]}>
+          <planeGeometry args={[0.024, Math.min(glassW, glassH) * 0.9]} />
+          <meshBasicMaterial color="#FFFFFF" transparent opacity={0.25} side={THREE.DoubleSide} />
+        </mesh>
+      </group>
+
+      {/* 3. PANEL 2: ACTIVE SLIDING SASH (PANEL GESER AKTIF DI KANAN / FRONT TRACK) */}
+      <group
+        ref={slidingPanelRef}
+        position={[activeClosedPosX, sashCenterY, trackZ2]}
+      >
+        {/* Left Vertical Stile */}
+        <mesh position={[-sashW / 2 + sashStileW / 2, 0, 0]} castShadow receiveShadow>
+          <boxGeometry args={[sashStileW, sashH, sashThickness]} />
+          <meshStandardMaterial color={sashColor} roughness={0.3} metalness={0.6} />
+        </mesh>
+        {/* Right Vertical Stile */}
+        <mesh position={[sashW / 2 - sashStileW / 2, 0, 0]} castShadow receiveShadow>
+          <boxGeometry args={[sashStileW, sashH, sashThickness]} />
+          <meshStandardMaterial color={sashColor} roughness={0.3} metalness={0.6} />
+        </mesh>
+        {/* Top Horizontal Rail */}
+        <mesh position={[0, sashH / 2 - sashTopRailH / 2, 0]} castShadow receiveShadow>
+          <boxGeometry args={[sashW - sashStileW * 2, sashTopRailH, sashThickness]} />
+          <meshStandardMaterial color={sashColor} roughness={0.3} metalness={0.6} />
+        </mesh>
+        {/* Bottom Kick Rail */}
+        <mesh position={[0, -sashH / 2 + sashBottomRailH / 2, 0]} castShadow receiveShadow>
+          <boxGeometry args={[sashW - sashStileW * 2, sashBottomRailH, sashThickness]} />
+          <meshStandardMaterial color={casingColor} roughness={0.32} metalness={0.65} />
+        </mesh>
+
+        {/* Double-Glazed Translucent Glass Pane (VISIBLE & TRANSLUCENT) */}
+        <mesh position={[0, glassCenterY, 0]}>
+          <boxGeometry args={[glassW + 0.01, glassH + 0.01, 0.014]} />
+          <meshPhysicalMaterial
+            color="#BAE6FD"
+            transparent
+            opacity={0.36}
+            roughness={0.05}
+            metalness={0.1}
+            transmission={0.88}
+            ior={1.5}
+            reflectivity={0.6}
+          />
+        </mesh>
+        {/* Diagonal Glass Glint Highlight */}
+        <mesh position={[0, glassCenterY, 0.008]} rotation={[0, 0, Math.PI / 4]}>
+          <planeGeometry args={[0.024, Math.min(glassW, glassH) * 0.9]} />
+          <meshBasicMaterial color="#FFFFFF" transparent opacity={0.25} side={THREE.DoubleSide} />
+        </mesh>
+
+        {/* Flush Pull Recessed Handle on Locking Stile (Gagang Pintu Geser Tanam Modern) */}
+        <group position={[sashW / 2 - 0.028, 0.95 - sashCenterY, 0]}>
+          {/* Front Stainless Pocket Escutcheon */}
+          <mesh position={[0, 0, sashThickness / 2 + 0.001]}>
+            <boxGeometry args={[0.028, 0.24, 0.006]} />
+            <meshStandardMaterial color={railColor} roughness={0.2} metalness={0.88} />
+          </mesh>
+          {/* Front Recessed Finger Cup */}
+          <mesh position={[0, 0, sashThickness / 2 + 0.003]}>
+            <boxGeometry args={[0.014, 0.16, 0.003]} />
+            <meshStandardMaterial color="#0F172A" roughness={0.15} metalness={0.9} />
+          </mesh>
+          {/* Rear Stainless Pocket Escutcheon */}
+          <mesh position={[0, 0, -sashThickness / 2 - 0.001]}>
+            <boxGeometry args={[0.028, 0.24, 0.006]} />
+            <meshStandardMaterial color={railColor} roughness={0.2} metalness={0.88} />
+          </mesh>
+          {/* Rear Recessed Finger Cup */}
+          <mesh position={[0, 0, -sashThickness / 2 - 0.003]}>
+            <boxGeometry args={[0.014, 0.16, 0.003]} />
+            <meshStandardMaterial color="#0F172A" roughness={0.15} metalness={0.9} />
+          </mesh>
+
+          {/* Smart Lock Status Indicator Accent (if Bound) */}
+          {hasSmartLock && (
+            <mesh position={[0, 0.09, sashThickness / 2 + 0.005]}>
+              <ringGeometry args={[0.006, 0.011, 20]} />
+              <meshStandardMaterial
+                color={isOpen ? '#10B981' : '#EF4444'}
+                emissive={isOpen ? '#10B981' : '#EF4444'}
+                emissiveIntensity={3.2}
+              />
+            </mesh>
+          )}
+        </group>
+      </group>
+
+      {/* Floating Interactive Badge on Hover */}
+      {hovered && (
+        <Html position={[0, doorHeight + 0.25, 0]} center style={{ pointerEvents: 'none' }}>
+          <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-900/95 text-white shadow-xl border border-sky-500/40 text-xs backdrop-blur-md select-none whitespace-nowrap animate-in fade-in zoom-in-95">
+            <span className="text-base">🚪</span>
+            <div className="flex flex-col">
+              <span className="font-bold">{object.name}</span>
+              <span className="text-[10px] text-slate-300">
+                Pintu Geser Kaca Ganda • Status:{' '}
+                <strong className={isOpen ? 'text-emerald-400' : 'text-amber-400'}>
+                  {isOpen ? 'TERBUKA (SLID OPEN)' : 'TERTUTUP (CLOSED)'}
+                </strong>{' '}
+                • Klik untuk {isOpen ? 'Tutup' : 'Geser Buka'}
+              </span>
+            </div>
+          </div>
+        </Html>
+      )}
+    </group>
+  );
+};
+
+// ----------------------------------------------------------------------------
+// SWING DOOR: ARCHITECTURAL HINGE DOOR (APPROACH B: MODULAR & SMART BINDING)
+// ----------------------------------------------------------------------------
+
+interface SwingDoorMeshProps {
+  object: FloorPlanObject;
+  to3DX: (x: number) => number;
+  to3DZ: (y: number) => number;
+  scale: number;
+  hasSmartLock: boolean;
+  isDeviceLocked?: boolean;
+}
+
+const SwingDoorMesh: React.FC<SwingDoorMeshProps> = ({
+  object,
+  to3DX,
+  to3DZ,
+  scale,
+  hasSmartLock,
+}) => {
+  const [isOpen, setIsOpen] = useState<boolean>(false);
+  const [hovered, setHovered] = useState<boolean>(false);
+  const hingeGroupRef = useRef<THREE.Group>(null);
+  const currentAngleRef = useRef<number>(0);
+
+  const objW = object.width || 90;
+  const objH = object.height || 90;
+
+  // Exact center of door frame along wall in 2D taking into account rotation
+  const frameCenter = getRotatedFrameCenter(object);
+  const posX = to3DX(frameCenter.x);
+  const posZ = to3DZ(frameCenter.y);
+  const rotY = -((object.rotation || 0) * Math.PI) / 180;
+
+  const doorWidth = Math.max(0.6, objW / scale);
+  const doorHeight = 2.1;
+  const wallThickness = 0.14; // Matches wall thickness 0.12 + 0.02 trim
+  const frameWidth = 0.05; // 5cm frame profile
+
+  // Smooth animation for door swing
+  useFrame((_, delta) => {
+    if (!hingeGroupRef.current) return;
+    const targetAngle = isOpen ? -Math.PI / 2.3 : 0; // ~78 degrees swing
+    currentAngleRef.current = THREE.MathUtils.damp(
+      currentAngleRef.current,
+      targetAngle,
+      8,
+      delta
+    );
+    hingeGroupRef.current.rotation.y = currentAngleRef.current;
+  });
+
+  return (
+    <group
+      position={[posX, 0, posZ]}
+      rotation={[0, rotY, 0]}
+      onClick={(e) => {
+        e.stopPropagation();
+        setIsOpen(!isOpen);
+      }}
+      onPointerOver={(e) => {
+        e.stopPropagation();
+        setHovered(true);
+        document.body.style.cursor = 'pointer';
+      }}
+      onPointerOut={(e) => {
+        e.stopPropagation();
+        setHovered(false);
+        document.body.style.cursor = 'default';
+      }}
+    >
+      {/* 1. KUSEN PINTU (DOOR FRAME / CASING) */}
+      <group position={[0, doorHeight / 2, 0]}>
+        {/* Left Jamb */}
+        <mesh position={[-doorWidth / 2 + frameWidth / 2, 0, 0]} castShadow>
+          <boxGeometry args={[frameWidth, doorHeight, wallThickness]} />
+          <meshStandardMaterial color="#334155" roughness={0.4} metalness={0.2} />
+        </mesh>
+        {/* Right Jamb */}
+        <mesh position={[doorWidth / 2 - frameWidth / 2, 0, 0]} castShadow>
+          <boxGeometry args={[frameWidth, doorHeight, wallThickness]} />
+          <meshStandardMaterial color="#334155" roughness={0.4} metalness={0.2} />
+        </mesh>
+        {/* Top Header Lintel */}
+        <mesh position={[0, doorHeight / 2 - frameWidth / 2, 0]} castShadow>
+          <boxGeometry args={[doorWidth, frameWidth, wallThickness]} />
+          <meshStandardMaterial color="#334155" roughness={0.4} metalness={0.2} />
+        </mesh>
+        {/* Floor Threshold Strip */}
+        <mesh position={[0, -doorHeight / 2 + 0.005, 0]}>
+          <boxGeometry args={[doorWidth, 0.01, wallThickness * 0.9]} />
+          <meshStandardMaterial color="#64748B" roughness={0.3} metalness={0.8} />
+        </mesh>
+      </group>
+
+      {/* 2. DAUN PINTU BERAYUN */}
+      <group
+        ref={hingeGroupRef}
+        position={[-doorWidth / 2 + frameWidth, 0, 0]}
+      >
+        {/* Daun Pintu Kayu Elegan */}
+        <mesh position={[(doorWidth - frameWidth * 2) / 2, doorHeight / 2 - frameWidth / 2, 0]} castShadow receiveShadow>
+          <boxGeometry args={[doorWidth - frameWidth * 2 - 0.01, doorHeight - frameWidth - 0.02, 0.04]} />
+          <meshStandardMaterial
+            color="#854D0E" // Warm architectural rich oak
+            roughness={0.45}
+            metalness={0.1}
+          />
+        </mesh>
+
+        {/* Garis Aksen Profil Pintu Modern */}
+        <mesh position={[(doorWidth - frameWidth * 2) / 2, doorHeight / 2 - frameWidth / 2, 0.021]}>
+          <boxGeometry args={[doorWidth - frameWidth * 2 - 0.08, 0.01, 0.002]} />
+          <meshStandardMaterial color="#A16207" roughness={0.3} />
+        </mesh>
+        <mesh position={[(doorWidth - frameWidth * 2) / 2, doorHeight * 0.7, 0.021]}>
+          <boxGeometry args={[doorWidth - frameWidth * 2 - 0.08, 0.01, 0.002]} />
+          <meshStandardMaterial color="#A16207" roughness={0.3} />
+        </mesh>
+        <mesh position={[(doorWidth - frameWidth * 2) / 2, doorHeight * 0.3, 0.021]}>
+          <boxGeometry args={[doorWidth - frameWidth * 2 - 0.08, 0.01, 0.002]} />
+          <meshStandardMaterial color="#A16207" roughness={0.3} />
+        </mesh>
+
+        {/* 3. GAGANG PINTU: SMART DOOR LOCK vs MECHANICAL LEVER HANDLE (APPROACH B) */}
+        {hasSmartLock ? (
+          /* OPSI A: SMART DOOR LOCK MODERN */
+          <group position={[doorWidth - frameWidth * 2 - 0.07, 1.0, 0]}>
+            {/* Escutcheon Plate Depan */}
+            <mesh position={[0, 0, 0.025]} castShadow>
+              <boxGeometry args={[0.065, 0.28, 0.012]} />
+              <meshStandardMaterial color="#0F172A" roughness={0.15} metalness={0.9} />
+            </mesh>
+            {/* Escutcheon Plate Belakang */}
+            <mesh position={[0, 0, -0.025]} castShadow>
+              <boxGeometry args={[0.065, 0.28, 0.012]} />
+              <meshStandardMaterial color="#0F172A" roughness={0.15} metalness={0.9} />
+            </mesh>
+            {/* Keypad Touch Glass */}
+            <mesh position={[0, 0.06, 0.032]}>
+              <boxGeometry args={[0.048, 0.1, 0.002]} />
+              <meshStandardMaterial
+                color="#020617"
+                emissive={isOpen ? '#10B981' : '#38BDF8'}
+                emissiveIntensity={0.6}
+              />
+            </mesh>
+            {/* Metal Lever Handle Depan */}
+            <mesh position={[-0.04, -0.05, 0.045]} rotation={[0, 0, Math.PI / 2]}>
+              <cylinderGeometry args={[0.012, 0.012, 0.12, 16]} />
+              <meshStandardMaterial color="#94A3B8" roughness={0.2} metalness={0.9} />
+            </mesh>
+            {/* Metal Lever Handle Belakang */}
+            <mesh position={[-0.04, -0.05, -0.045]} rotation={[0, 0, Math.PI / 2]}>
+              <cylinderGeometry args={[0.012, 0.012, 0.12, 16]} />
+              <meshStandardMaterial color="#94A3B8" roughness={0.2} metalness={0.9} />
+            </mesh>
+            {/* Smart Lock Status LED Indicator Ring */}
+            <mesh position={[0, 0.06, 0.034]}>
+              <ringGeometry args={[0.012, 0.022, 24]} />
+              <meshStandardMaterial
+                color={isOpen ? '#10B981' : '#EF4444'}
+                emissive={isOpen ? '#10B981' : '#EF4444'}
+                emissiveIntensity={3.2}
+              />
+            </mesh>
+          </group>
+        ) : (
+          /* OPSI B: GAGANG PINTU MEKANIS BIASA (STANDARD STAINLESS STEEL LEVER HANDLE) */
+          <group position={[doorWidth - frameWidth * 2 - 0.07, 1.0, 0]}>
+            {/* Round Rosette Plate Depan */}
+            <mesh position={[0, 0, 0.023]} rotation={[Math.PI / 2, 0, 0]}>
+              <cylinderGeometry args={[0.026, 0.026, 0.006, 20]} />
+              <meshStandardMaterial color="#94A3B8" roughness={0.2} metalness={0.88} />
+            </mesh>
+            {/* Round Rosette Plate Belakang */}
+            <mesh position={[0, 0, -0.023]} rotation={[Math.PI / 2, 0, 0]}>
+              <cylinderGeometry args={[0.026, 0.026, 0.006, 20]} />
+              <meshStandardMaterial color="#94A3B8" roughness={0.2} metalness={0.88} />
+            </mesh>
+            {/* Handle Lever Depan */}
+            <mesh position={[-0.04, 0, 0.036]} rotation={[0, 0, Math.PI / 2]}>
+              <cylinderGeometry args={[0.009, 0.009, 0.1, 14]} />
+              <meshStandardMaterial color="#CBD5E1" roughness={0.15} metalness={0.9} />
+            </mesh>
+            {/* Handle Lever Belakang */}
+            <mesh position={[-0.04, 0, -0.036]} rotation={[0, 0, Math.PI / 2]}>
+              <cylinderGeometry args={[0.009, 0.009, 0.1, 14]} />
+              <meshStandardMaterial color="#CBD5E1" roughness={0.15} metalness={0.9} />
+            </mesh>
+            {/* Key Cylinder Rosette Bawah */}
+            <mesh position={[0, -0.05, 0.023]} rotation={[Math.PI / 2, 0, 0]}>
+              <cylinderGeometry args={[0.016, 0.016, 0.005, 16]} />
+              <meshStandardMaterial color="#64748B" roughness={0.3} metalness={0.8} />
+            </mesh>
+            <mesh position={[0, -0.05, -0.023]} rotation={[Math.PI / 2, 0, 0]}>
+              <cylinderGeometry args={[0.016, 0.016, 0.005, 16]} />
+              <meshStandardMaterial color="#64748B" roughness={0.3} metalness={0.8} />
+            </mesh>
+          </group>
+        )}
+      </group>
+
+      {/* Floating Interactive Badge on Hover */}
+      {hovered && (
+        <Html position={[0, doorHeight + 0.25, 0]} center style={{ pointerEvents: 'none' }}>
+          <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900/95 text-white shadow-xl border border-purple-500/40 text-xs backdrop-blur-md select-none whitespace-nowrap animate-in fade-in zoom-in-95">
+            <span className="text-base">🚪</span>
+            <div className="flex flex-col">
+              <span className="font-bold">{object.name}</span>
+              <span className="text-[10px] text-slate-300">
+                {hasSmartLock ? (
+                  <>
+                    Smart Lock:{' '}
+                    <strong className={isOpen ? 'text-emerald-400' : 'text-amber-400'}>
+                      {isOpen ? 'TERBUKA (Unlocked)' : 'TERKUNCI (Locked)'}
+                    </strong>{' '}
+                    • Klik untuk {isOpen ? 'Tutup' : 'Buka'}
+                  </>
+                ) : (
+                  <>
+                    Pintu Mekanis Biasa • Status:{' '}
+                    <strong className={isOpen ? 'text-emerald-400' : 'text-slate-300'}>
+                      {isOpen ? 'TERBUKA' : 'TERTUTUP'}
+                    </strong>{' '}
+                    • Klik untuk {isOpen ? 'Tutup' : 'Buka'}
+                  </>
+                )}
+              </span>
+            </div>
+          </div>
+        </Html>
+      )}
+    </group>
+  );
+};
+
+// ----------------------------------------------------------------------------
+// MAIN DOOR DISPATCHER (APPROACH B: MODULAR ARCHITECTURE & DYNAMIC BINDING)
+// ----------------------------------------------------------------------------
+
+const DoorMesh: React.FC<DoorMeshProps> = ({
+  object,
+  to3DX,
+  to3DZ,
+  scale,
+  devices = [],
+  viewBoxWidth = 1000,
+  viewBoxHeight = 1000,
+}) => {
+  const objW = object.width || 90;
+  const objH = object.height || 90;
+  const isSliding =
+    object.category === 'DOOR' &&
+    ((object.name || '').toLowerCase().includes('geser') ||
+      (object.name || '').toLowerCase().includes('sliding'));
+
+  // Detect if an IoT Smart Lock is placed on / near this door
+  const nearbyLock = useMemo(() => {
+    if (!devices || devices.length === 0) return null;
+    const doorCenterX = (object.x || 0) + objW / 2;
+    const doorCenterY = (object.y || 0) + (isSliding ? objH / 2 : 8);
+
+    return devices.find((dev) => {
+      const t = (dev.type || '').toUpperCase();
+      const isLockType = t.includes('LOCK');
+      if (!isLockType) return false;
+
+      const devX = dev.x ?? (dev.normalizedX !== undefined ? dev.normalizedX * viewBoxWidth : 0);
+      const devY = dev.y ?? (dev.normalizedY !== undefined ? dev.normalizedY * viewBoxHeight : 0);
+      const dist = Math.hypot(devX - doorCenterX, devY - doorCenterY);
+
+      // Within 1.25x door width range
+      return dist < Math.max(100, objW * 1.25);
+    });
+  }, [devices, object, objW, objH, isSliding, viewBoxWidth, viewBoxHeight]);
+
+  const hasSmartLock = Boolean(nearbyLock);
+  const nearbyCfg = (nearbyLock?.configuration as Record<string, any>) || {};
+  const isDeviceLocked =
+    nearbyCfg.lockState !== 'UNLOCKED' &&
+    nearbyLock?.status !== 'UNLOCKED' &&
+    ((nearbyLock as any)?.state?.isLocked ?? true);
+
+  if (isSliding) {
+    return (
+      <SlidingDoorMesh
+        object={object}
+        to3DX={to3DX}
+        to3DZ={to3DZ}
+        scale={scale}
+        hasSmartLock={hasSmartLock}
+        isDeviceLocked={isDeviceLocked}
+      />
+    );
+  }
+
+  return (
+    <SwingDoorMesh
+      object={object}
+      to3DX={to3DX}
+      to3DZ={to3DZ}
+      scale={scale}
+      hasSmartLock={hasSmartLock}
+      isDeviceLocked={isDeviceLocked}
+    />
+  );
+};
+
+// ============================================================================
+// PROCEDURAL 3D ARCHITECTURAL WINDOW COMPONENT
+// ============================================================================
+
+interface WindowMeshProps {
+  object: FloorPlanObject;
+  to3DX: (x: number) => number;
+  to3DZ: (y: number) => number;
+  scale: number;
+}
+
+const WindowMesh: React.FC<WindowMeshProps> = ({ object, to3DX, to3DZ, scale }) => {
+  const [hovered, setHovered] = useState<boolean>(false);
+
+  const objW = object.width || 120;
+  const objH = object.height || 25;
+  const frameCenter = getRotatedFrameCenter(object);
+  const posX = to3DX(frameCenter.x);
+  const posZ = to3DZ(frameCenter.y);
+  const rotY = -((object.rotation || 0) * Math.PI) / 180;
+
+  const ppmScale = scale && scale > 10 ? scale : 50;
+  const winWidth = Math.max(0.6, objW / ppmScale);
+  const winHeight = 1.3;
+  const elevation = 0.9; // Standard sill height 90cm
+  const wallThickness = 0.14; // Matches wall thickness 0.12 + 0.02 casing trim
+
+  // Frame profiles:
+  const jambW = 0.045; // 45mm vertical outer posts
+  const topH = 0.045; // 45mm top frame rail
+  const bottomH = 0.045; // 45mm bottom frame rail
+  const mullionW = 0.035; // 35mm center vertical mullion
+
+  const openW = Math.max(0.4, winWidth - jambW * 2);
+  const openH = Math.max(0.4, winHeight - topH - bottomH);
+
+  // Each glass pane aperture
+  const paneW = (openW - mullionW) / 2;
+  const leftPaneX = -(openW + mullionW) / 4;
+  const rightPaneX = (openW + mullionW) / 4;
+  const paneCenterY = bottomH + openH / 2;
+
+  // Colors: Modern Architectural Off-White / Pearl Aluminium Frame
+  const frameColor = '#E2E8F0'; // Modern crisp anodized pearl white
+  const mullionColor = '#CBD5E1';
+  const sillColor = '#F8FAFC'; // Clean white stone / quartz sill plate
+
+  return (
+    <group
+      position={[posX, elevation, posZ]}
+      rotation={[0, rotY, 0]}
+      onPointerOver={(e) => {
+        e.stopPropagation();
+        setHovered(true);
+        document.body.style.cursor = 'pointer';
+      }}
+      onPointerOut={(e) => {
+        e.stopPropagation();
+        setHovered(false);
+        document.body.style.cursor = 'default';
+      }}
+    >
+      {/* 1. ARCHITECTURAL WINDOW FRAME CASING (HOLLOW / OPEN APERTURES) */}
+      <group>
+        {/* Left Jamb Post */}
+        <mesh position={[-winWidth / 2 + jambW / 2, winHeight / 2, 0]} castShadow>
+          <boxGeometry args={[jambW, winHeight, wallThickness]} />
+          <meshStandardMaterial color={frameColor} roughness={0.3} metalness={0.35} />
+        </mesh>
+        {/* Right Jamb Post */}
+        <mesh position={[winWidth / 2 - jambW / 2, winHeight / 2, 0]} castShadow>
+          <boxGeometry args={[jambW, winHeight, wallThickness]} />
+          <meshStandardMaterial color={frameColor} roughness={0.3} metalness={0.35} />
+        </mesh>
+        {/* Top Header Rail */}
+        <mesh position={[0, winHeight - topH / 2, 0]} castShadow>
+          <boxGeometry args={[openW, topH, wallThickness]} />
+          <meshStandardMaterial color={frameColor} roughness={0.3} metalness={0.35} />
+        </mesh>
+        {/* Bottom Frame Rail */}
+        <mesh position={[0, bottomH / 2, 0]} castShadow>
+          <boxGeometry args={[openW, bottomH, wallThickness]} />
+          <meshStandardMaterial color={frameColor} roughness={0.3} metalness={0.35} />
+        </mesh>
+        {/* Center Vertical Divider Mullion */}
+        <mesh position={[0, paneCenterY, 0]} castShadow>
+          <boxGeometry args={[mullionW, openH, wallThickness * 0.85]} />
+          <meshStandardMaterial color={mullionColor} roughness={0.3} metalness={0.4} />
+        </mesh>
+      </group>
+
+      {/* 2. DOUBLE-GLAZED CRYSTAL SKY-BLUE GLASS PANES (ACTUALLY VISIBLE!) */}
+      {/* Left Glass Pane */}
+      <mesh position={[leftPaneX, paneCenterY, 0]}>
+        <boxGeometry args={[paneW + 0.008, openH + 0.008, 0.014]} />
+        <meshPhysicalMaterial
+          color="#BAE6FD"
+          transparent
+          opacity={0.36}
+          roughness={0.06}
+          metalness={0.1}
+          transmission={0.88}
+          ior={1.5}
+          reflectivity={0.6}
+        />
+      </mesh>
+      {/* Left Glass Reflection Highlight Line */}
+      <mesh position={[leftPaneX, paneCenterY, 0.009]} rotation={[0, 0, Math.PI / 4]}>
+        <planeGeometry args={[0.018, Math.min(paneW, openH) * 0.85]} />
+        <meshBasicMaterial color="#FFFFFF" transparent opacity={0.3} side={THREE.DoubleSide} />
+      </mesh>
+
+      {/* Right Glass Pane */}
+      <mesh position={[rightPaneX, paneCenterY, 0]}>
+        <boxGeometry args={[paneW + 0.008, openH + 0.008, 0.014]} />
+        <meshPhysicalMaterial
+          color="#BAE6FD"
+          transparent
+          opacity={0.36}
+          roughness={0.06}
+          metalness={0.1}
+          transmission={0.88}
+          ior={1.5}
+          reflectivity={0.6}
+        />
+      </mesh>
+      {/* Right Glass Reflection Highlight Line */}
+      <mesh position={[rightPaneX, paneCenterY, 0.009]} rotation={[0, 0, Math.PI / 4]}>
+        <planeGeometry args={[0.018, Math.min(paneW, openH) * 0.85]} />
+        <meshBasicMaterial color="#FFFFFF" transparent opacity={0.3} side={THREE.DoubleSide} />
+      </mesh>
+
+      {/* 3. ARCHITECTURAL SILL PLATE (Resting on top of the sub-wall at elevation 0.9m) */}
+      <mesh position={[0, -0.012, 0]} castShadow>
+        <boxGeometry args={[winWidth + 0.08, 0.03, wallThickness + 0.06]} />
+        <meshStandardMaterial color={sillColor} roughness={0.4} metalness={0.1} />
+      </mesh>
+
+      {/* Floating Hover Badge */}
+      {hovered && (
+        <Html position={[0, winHeight + 0.2, 0]} center style={{ pointerEvents: 'none' }}>
+          <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900/95 text-white text-xs font-bold shadow-xl border border-sky-400/50 whitespace-nowrap animate-in fade-in zoom-in-95 backdrop-blur-md">
+            <span className="text-base">🪟</span>
+            <span>{object.name}</span>
+          </div>
+        </Html>
+      )}
+    </group>
+  );
+};
+
+// ============================================================================
 // PROCEDURAL IOT DEVICE MESH & 3D FLOATING PIN COMPONENT
 // ============================================================================
 
@@ -409,6 +1190,7 @@ interface DeviceMeshProps {
   enableDynamicLights: boolean;
   showDevicePins: boolean;
   onSelect: (dev: IoTDevice) => void;
+  doors?: FloorPlanObject[];
 }
 
 const DeviceMesh: React.FC<DeviceMeshProps> = ({
@@ -422,6 +1204,7 @@ const DeviceMesh: React.FC<DeviceMeshProps> = ({
   enableDynamicLights,
   showDevicePins,
   onSelect,
+  doors = [],
 }) => {
   const [hovered, setHovered] = useState<boolean>(false);
 
@@ -439,6 +1222,22 @@ const DeviceMesh: React.FC<DeviceMeshProps> = ({
   const isAc = t.includes('AC') || t.includes('THERMOSTAT');
   const isLock = t.includes('LOCK');
   const isCamera = t.includes('CAMERA') || t.includes('CCTV');
+
+  // Check if this lock is mounted onto a door leaf
+  const isMountedOnDoor = useMemo(() => {
+    if (!isLock || !doors || doors.length === 0) return false;
+    return doors.some((d) => {
+      const dW = d.width || 90;
+      const dH = d.height || 90;
+      const isSliding =
+        d.category === 'DOOR' &&
+        ((d.name || '').toLowerCase().includes('geser') ||
+          (d.name || '').toLowerCase().includes('sliding'));
+      const dCenterX = (d.x || 0) + dW / 2;
+      const dCenterY = (d.y || 0) + (isSliding ? dH / 2 : 8);
+      return Math.hypot(px - dCenterX, py - dCenterY) < Math.max(100, dW * 1.25);
+    });
+  }, [isLock, doors, px, py]);
 
   const posY = useMemo(() => {
     const cfgElevation = (device.configuration as any)?.elevation;
@@ -559,6 +1358,11 @@ const DeviceMesh: React.FC<DeviceMeshProps> = ({
     }
 
     if (isLock) {
+      if (isMountedOnDoor) {
+        // Approach B: Suppress standalone floating lock mesh because the hardware
+        // is directly integrated onto the door leaf! We only retain the interactive 3D pin badge above.
+        return null;
+      }
       const lockColor = isLocked ? '#EF4444' : '#10B981';
       return (
         <group>
@@ -661,15 +1465,17 @@ const DeviceMesh: React.FC<DeviceMeshProps> = ({
       }}
     >
       {/* 1. Base Ground Spatial Anchor Ring right on floor level */}
-      <mesh position={[0, -posY + 0.01, 0]} rotation={[-Math.PI / 2, 0, 0]}>
-        <ringGeometry args={[0.25, 0.42, 32]} />
-        <meshBasicMaterial
-          color={isPoweredOn ? '#F59E0B' : '#64748B'}
-          transparent
-          opacity={0.35}
-          side={THREE.DoubleSide}
-        />
-      </mesh>
+      {!isMountedOnDoor && (
+        <mesh position={[0, -posY + 0.01, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+          <ringGeometry args={[0.25, 0.42, 32]} />
+          <meshBasicMaterial
+            color={isPoweredOn ? '#F59E0B' : '#64748B'}
+            transparent
+            opacity={0.35}
+            side={THREE.DoubleSide}
+          />
+        </mesh>
+      )}
 
       {/* 2. 3D GLB Model if available, or Enlarged Procedural Mesh with Orientation Rotation */}
       <group rotation={[0, -((device.rotation || 0) * Math.PI) / 180, 0]}>
@@ -771,6 +1577,9 @@ const DeviceMesh: React.FC<DeviceMeshProps> = ({
   );
 };
 
+
+
+
 // ============================================================================
 // PROCEDURAL ROOM (FLOOR + WALLS + LABEL + INTERACTIVE SELECTION)
 // ============================================================================
@@ -783,6 +1592,8 @@ interface ProceduralRoomProps {
   showLabels: boolean;
   isSelected?: boolean;
   onSelect?: (roomId: string) => void;
+  openings?: FloorPlanObject[];
+  scale?: number;
 }
 
 const ProceduralRoom: React.FC<ProceduralRoomProps> = ({
@@ -793,6 +1604,8 @@ const ProceduralRoom: React.FC<ProceduralRoomProps> = ({
   showLabels,
   isSelected = false,
   onSelect,
+  openings,
+  scale,
 }) => {
   const [hovered, setHovered] = useState<boolean>(false);
 
@@ -847,16 +1660,21 @@ const ProceduralRoom: React.FC<ProceduralRoomProps> = ({
   const currentWallHeight = wallMode === 'cutaway' ? 1.2 : ceiling;
   const wallThickness = 0.12;
 
-  // Calculate Wall segments along each polygon edge
+  // Calculate Wall segments along each polygon edge, sub-dividing around door & window openings
   const wallSegments = useMemo(() => {
     const list: {
       midX: number;
       midZ: number;
       length: number;
       angle: number;
+      height: number;
+      elevation: number;
+      isSillWall?: boolean;
     }[] = [];
 
+    const ppmScale = scale && scale > 10 ? scale : 50;
     const n = points3D.length;
+
     for (let i = 0; i < n; i++) {
       const p1 = points3D[i];
       const p2 = points3D[(i + 1) % n];
@@ -867,14 +1685,176 @@ const ProceduralRoom: React.FC<ProceduralRoomProps> = ({
 
       if (len < 0.05) continue; // Skip degenerate points
 
-      const midX = (p1.x + p2.x) / 2;
-      const midZ = (p1.z + p2.z) / 2;
       const angle = -Math.atan2(dz, dx);
+      const ux = dx / len;
+      const uz = dz / len;
+      const nx = -uz;
+      const nz = ux;
 
-      list.push({ midX, midZ, length: len, angle });
+      // Find any door/window openings on this segment
+      const openingsOnSeg: {
+        t: number;
+        width: number;
+        isDoor: boolean;
+        isWindow: boolean;
+        sillHeight: number;
+        windowHeight: number;
+      }[] = [];
+
+      if (openings && openings.length > 0) {
+        for (const op of openings) {
+          const opW = op.width || 90;
+          const opH = op.height || 90;
+
+          const isWindow =
+            op.category === 'WINDOW' ||
+            (op.name || '').toLowerCase().includes('jendela') ||
+            (op.name || '').toLowerCase().includes('window');
+
+          const isDoor =
+            !isWindow &&
+            (op.category === 'DOOR' ||
+              (op.name || '').toLowerCase().includes('pintu') ||
+              (op.name || '').toLowerCase().includes('door'));
+
+          const isSliding =
+            isDoor &&
+            ((op.name || '').toLowerCase().includes('geser') ||
+              (op.name || '').toLowerCase().includes('sliding'));
+
+          // Exact 2D frame center taking into account rotation
+          const frameCenter = getRotatedFrameCenter(op);
+          const op3DX = to3DX(frameCenter.x);
+          const op3DZ = to3DZ(frameCenter.y);
+
+          const vx = op3DX - p1.x;
+          const vz = op3DZ - p1.z;
+          const t = vx * ux + vz * uz;
+          const distPerp = Math.abs(vx * nx + vz * nz);
+
+          const op3DWidth = isSliding
+            ? Math.max(1.0, opW / ppmScale)
+            : Math.max(0.6, opW / ppmScale);
+
+          // Generous perpendicular wall snap distance (0.65m = ~32.5px in 2D)
+          if (distPerp < 0.65 && t > -op3DWidth * 0.25 && t < len + op3DWidth * 0.25) {
+            openingsOnSeg.push({
+              t,
+              width: op3DWidth,
+              isDoor,
+              isWindow,
+              sillHeight: isWindow
+                ? ((op as any).elevation ??
+                   op.properties?.elevation ??
+                   op.catalogObject?.defaultElevation ??
+                   0.9)
+                : 0,
+              windowHeight: isWindow ? 1.3 : 2.1,
+            });
+          }
+        }
+      }
+
+      if (openingsOnSeg.length === 0) {
+        // Continuous solid wall
+        const midX = (p1.x + p2.x) / 2;
+        const midZ = (p1.z + p2.z) / 2;
+        list.push({
+          midX,
+          midZ,
+          length: len,
+          angle,
+          height: currentWallHeight,
+          elevation: 0,
+        });
+      } else {
+        // Sort openings along wall from p1 to p2
+        openingsOnSeg.sort((a, b) => a.t - b.t);
+
+        let currentT = 0;
+        for (const op of openingsOnSeg) {
+          const tStart = Math.max(0, op.t - op.width / 2);
+          const tEnd = Math.min(len, op.t + op.width / 2);
+
+          // 1. Sub-wall before opening
+          if (tStart - currentT > 0.05) {
+            const subLen = tStart - currentT;
+            const subMidT = currentT + subLen / 2;
+            list.push({
+              midX: p1.x + subMidT * ux,
+              midZ: p1.z + subMidT * uz,
+              length: subLen,
+              angle,
+              height: currentWallHeight,
+              elevation: 0,
+            });
+          }
+
+          // 2. At the opening:
+          if (op.isWindow) {
+            // A. DINDING BAWAH JENDELA (Parapet / Sub-wall under window):
+            // Dari lantai (Y=0) sampai ambang bawah jendela (sillHeight=0.9m)
+            const sillHeight = Math.min(currentWallHeight, op.sillHeight);
+            if (sillHeight > 0.05) {
+              list.push({
+                midX: p1.x + op.t * ux,
+                midZ: p1.z + op.t * uz,
+                length: op.width,
+                angle,
+                height: sillHeight,
+                elevation: 0,
+                isSillWall: true,
+              });
+            }
+
+            // B. BALOK ATAS JENDELA (Lintel above window) jika dinding melebihi batas atas jendela
+            const windowTop = op.sillHeight + op.windowHeight; // e.g. 0.9 + 1.3 = 2.2m
+            if (currentWallHeight > windowTop) {
+              const lintelHeight = currentWallHeight - windowTop;
+              list.push({
+                midX: p1.x + op.t * ux,
+                midZ: p1.z + op.t * uz,
+                length: op.width,
+                angle,
+                height: lintelHeight,
+                elevation: windowTop,
+              });
+            }
+          } else {
+            // Pintu: Bawahnya terbuka untuk jalan (elevation 0), balok lintel di atas 2.1m jika dinding penuh
+            if (currentWallHeight > 2.1) {
+              const lintelHeight = currentWallHeight - 2.1;
+              list.push({
+                midX: p1.x + op.t * ux,
+                midZ: p1.z + op.t * uz,
+                length: op.width,
+                angle,
+                height: lintelHeight,
+                elevation: 2.1,
+              });
+            }
+          }
+
+          currentT = tEnd;
+        }
+
+        // 3. Sub-wall after last opening
+        if (len - currentT > 0.05) {
+          const subLen = len - currentT;
+          const subMidT = currentT + subLen / 2;
+          list.push({
+            midX: p1.x + subMidT * ux,
+            midZ: p1.z + subMidT * uz,
+            length: subLen,
+            angle,
+            height: currentWallHeight,
+            elevation: 0,
+          });
+        }
+      }
     }
     return list;
-  }, [points3D]);
+  }, [points3D, openings, scale, to3DX, to3DZ, currentWallHeight]);
 
   const roomColor = room.color || '#3B82F6';
 
@@ -917,12 +1897,16 @@ const ProceduralRoom: React.FC<ProceduralRoomProps> = ({
       {/* 2. FLOOR BORDER OUTLINE */}
       <primitive object={borderLine} />
 
-      {/* 3. EXTRUDED 3D WALLS */}
+      {/* 3. EXTRUDED 3D WALLS WITH DOOR & WINDOW OPENINGS */}
       {wallSegments.map((seg, idx) => (
-        <group key={`wall-${idx}`} position={[seg.midX, 0, seg.midZ]} rotation={[0, seg.angle, 0]}>
+        <group
+          key={`wall-${idx}`}
+          position={[seg.midX, seg.elevation || 0, seg.midZ]}
+          rotation={[0, seg.angle, 0]}
+        >
           {/* Main Wall Plaster Box */}
-          <mesh position={[0, currentWallHeight / 2, 0]} castShadow receiveShadow>
-            <boxGeometry args={[seg.length, currentWallHeight, wallThickness]} />
+          <mesh position={[0, seg.height / 2, 0]} castShadow receiveShadow>
+            <boxGeometry args={[seg.length, seg.height, wallThickness]} />
             <meshStandardMaterial
               color={isSelected ? '#F8FAFC' : '#F1F5F9'}
               roughness={0.8}
@@ -931,14 +1915,16 @@ const ProceduralRoom: React.FC<ProceduralRoomProps> = ({
           </mesh>
 
           {/* Architectural Wall Cap Trim */}
-          <mesh position={[0, currentWallHeight + 0.01, 0]}>
-            <boxGeometry args={[seg.length, 0.02, wallThickness + 0.02]} />
-            <meshStandardMaterial
-              color={isSelected ? '#7C3AED' : hovered ? '#6366F1' : '#64748B'}
-              roughness={0.3}
-              metalness={0.4}
-            />
-          </mesh>
+          {!seg.isSillWall && (
+            <mesh position={[0, seg.height + 0.01, 0]}>
+              <boxGeometry args={[seg.length, 0.02, wallThickness + 0.02]} />
+              <meshStandardMaterial
+                color={isSelected ? '#7C3AED' : hovered ? '#6366F1' : '#64748B'}
+                roughness={0.3}
+                metalness={0.4}
+              />
+            </mesh>
+          )}
         </group>
       ))}
 
@@ -971,6 +1957,9 @@ const ProceduralRoom: React.FC<ProceduralRoomProps> = ({
     </group>
   );
 };
+
+
+
 
 // ============================================================================
 // MAIN PROCEDURAL DOLLHOUSE SCENE CONTENT
@@ -1021,6 +2010,18 @@ const SceneContainer: React.FC<SceneContainerProps> = ({
   const groundW = (viewBoxW / ppm) * 1.4;
   const groundH = (viewBoxH / ppm) * 1.4;
 
+  const doorsAndWindows = useMemo(() => {
+    return furniture.filter(
+      (o) =>
+        o.category === 'DOOR' ||
+        o.category === 'WINDOW' ||
+        (o.name || '').toLowerCase().includes('pintu') ||
+        (o.name || '').toLowerCase().includes('door') ||
+        (o.name || '').toLowerCase().includes('jendela') ||
+        (o.name || '').toLowerCase().includes('window')
+    );
+  }, [furniture]);
+
   return (
     <group>
       {/* 1. Base Ground Platform with Subtle Grid (Click outside deselects room & device) */}
@@ -1038,7 +2039,8 @@ const SceneContainer: React.FC<SceneContainerProps> = ({
       </mesh>
       <gridHelper args={[Math.max(groundW, groundH), 30, '#94A3B8', '#CBD5E1']} position={[0, 0, 0]} />
 
-      {/* 2. Procedural Rooms (Floors + Walls with Selection Support) */}
+      {/* Architectural Openings List (Doors & Windows) */}
+      {(() => null)()}
       {rooms.map((rm) => (
         <ProceduralRoom
           key={rm.id}
@@ -1049,19 +2051,55 @@ const SceneContainer: React.FC<SceneContainerProps> = ({
           showLabels={showLabels}
           isSelected={selectedRoomId === rm.id}
           onSelect={(id) => onSelectRoom?.(id)}
-        />
-      ))}
-
-      {/* 3. Furniture Objects */}
-      {furniture.map((obj) => (
-        <FurnitureMesh
-          key={obj.id}
-          object={obj}
-          to3DX={to3DX}
-          to3DZ={to3DZ}
+          openings={doorsAndWindows}
           scale={ppm}
         />
       ))}
+
+      {/* 3. Furniture Objects & Architectural Openings (Doors / Windows) */}
+      {furniture.map((obj) => {
+        const c = (obj.category || '').toUpperCase();
+        const n = (obj.name || '').toLowerCase();
+        const isDoor = c === 'DOOR' || n.includes('pintu') || n.includes('door');
+        const isWindow = c === 'WINDOW' || n.includes('jendela') || n.includes('window');
+
+        if (isDoor) {
+          return (
+            <DoorMesh
+              key={obj.id}
+              object={obj}
+              to3DX={to3DX}
+              to3DZ={to3DZ}
+              scale={ppm}
+              devices={devices}
+              viewBoxWidth={viewBoxW}
+              viewBoxHeight={viewBoxH}
+            />
+          );
+        }
+
+        if (isWindow) {
+          return (
+            <WindowMesh
+              key={obj.id}
+              object={obj}
+              to3DX={to3DX}
+              to3DZ={to3DZ}
+              scale={ppm}
+            />
+          );
+        }
+
+        return (
+          <FurnitureMesh
+            key={obj.id}
+            object={obj}
+            to3DX={to3DX}
+            to3DZ={to3DZ}
+            scale={ppm}
+          />
+        );
+      })}
 
       {/* 4. IoT Devices with Real Dynamic Lighting & 3D Spatial Pins */}
       {devices.map((dev) => (
@@ -1077,11 +2115,15 @@ const SceneContainer: React.FC<SceneContainerProps> = ({
           enableDynamicLights={enableDynamicLights}
           showDevicePins={showDevicePins}
           onSelect={(d) => onSelectDevice?.(d)}
+          doors={doorsAndWindows}
         />
       ))}
     </group>
   );
 };
+
+
+
 
 // ============================================================================
 // EXPORTED PROCEDURAL DOLLHOUSE VIEWER
@@ -1703,3 +2745,6 @@ export const ProceduralDollhouseViewer: React.FC<ProceduralDollhouseViewerProps>
     </div>
   );
 };
+
+
+

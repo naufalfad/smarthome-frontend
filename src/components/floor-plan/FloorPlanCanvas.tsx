@@ -18,6 +18,10 @@ import {
 } from '../../utils/device-visual';
 import { getPolygonVisualCenter } from '../../utils/polygon-label';
 import {
+  snapOpeningToNearestWall,
+  isOpeningObject,
+} from '../../utils/wall-snapping';
+import {
   Compass,
   PenTool,
   Edit3,
@@ -45,7 +49,7 @@ import {
   Copy,
 } from 'lucide-react';
 import { ToolMode } from './FloorPlanToolbar';
-import { sanitizeSvgInner } from '../../utils/sanitizeSvg';
+import { sanitizeSvgInner, extractSvgViewBox } from '../../utils/sanitizeSvg';
 import { getFloorPlanImageTransform } from '../../utils/floor-plan-visual';
 import { checkPolygonSelfIntersection } from '../../utils/floor-plan-image-detector';
 
@@ -273,6 +277,11 @@ export const FloorPlanCanvas: React.FC<FloorPlanCanvasProps> = ({
 
   // Drag interaction state
   const dragRef = useRef<DragMode>({ type: 'NONE' });
+  const pendingRoomSelectionRef = useRef<{
+    roomId: string;
+    startX: number;
+    startY: number;
+  } | null>(null);
   const [dragMode, setDragMode] = useState<DragMode>({ type: 'NONE' });
 
   // Drawing room polygon & rectangle state
@@ -281,6 +290,11 @@ export const FloorPlanCanvas: React.FC<FloorPlanCanvasProps> = ({
   const [rectCurrentPoint, setRectCurrentPoint] = useState<PolygonPoint | null>(null);
   const [isDraggingRect, setIsDraggingRect] = useState<boolean>(false);
   const [magneticSnapPoint, setMagneticSnapPoint] = useState<PolygonPoint | null>(null);
+  const [wallSnapIndicator, setWallSnapIndicator] = useState<{
+    p1: { x: number; y: number };
+    p2: { x: number; y: number };
+    roomName?: string;
+  } | null>(null);
 
   const [drawPoints, setDrawPoints] = useState<PolygonPoint[]>([]);
   const [drawCursor, setDrawCursor] = useState<PolygonPoint | null>(null);
@@ -688,10 +702,11 @@ export const FloorPlanCanvas: React.FC<FloorPlanCanvasProps> = ({
   }, []);
 
   // Complete drag interactions
-  const handleMouseUp = useCallback(() => {
+  const handleMouseUp = useCallback((e?: MouseEvent) => {
     const active = dragRef.current;
     dragRef.current = { type: 'NONE' };
     setDragMode({ type: 'NONE' });
+    setWallSnapIndicator(null);
 
     // 1. Commit Device Move to database
     if (active.type === 'MOVE_DEVICE') {
@@ -737,14 +752,35 @@ export const FloorPlanCanvas: React.FC<FloorPlanCanvasProps> = ({
       });
     }
 
-    // 4. Commit Entire Moved Room
+    // 4. Commit Entire Moved Room (Only if it actually moved!)
     if (active.type === 'MOVE_ROOM' && active.roomId) {
       setEditingVertices((current) => {
         if (current && current.length >= 3 && onUpdateRoomPolygonRef.current) {
-          onUpdateRoomPolygonRef.current(active.roomId, current);
+          const orig = active.origVertices;
+          const hasMoved =
+            orig &&
+            orig.length === current.length &&
+            orig.some((p, i) => Math.hypot(p.x - current[i].x, p.y - current[i].y) > 1.5);
+          if (hasMoved) {
+            onUpdateRoomPolygonRef.current(active.roomId, current);
+          }
         }
         return current;
       });
+    }
+
+    // 4b. Pending Room Selection on Mouse Up (if user clicked an unselected room without panning)
+    if (pendingRoomSelectionRef.current) {
+      const { roomId, startX, startY } = pendingRoomSelectionRef.current;
+      pendingRoomSelectionRef.current = null;
+      const curX = e ? e.clientX : startX;
+      const curY = e ? e.clientY : startY;
+      const dist = Math.hypot(curX - startX, curY - startY);
+      if (dist < 5) {
+        if (onSelectRoom) onSelectRoom(roomId);
+        onSelectObject(null);
+        if (onSelectDevice) onSelectDevice(null);
+      }
     }
 
     // 5. Commit Rectangle Drag Room
@@ -815,6 +851,43 @@ export const FloorPlanCanvas: React.FC<FloorPlanCanvasProps> = ({
       } else if (active.type === 'MOVE_OBJECT') {
         let newX = active.origObjX + (world.x - active.startWorldX);
         let newY = active.origObjY + (world.y - active.startWorldY);
+
+        const currentObj = objects.find((o) => o.id === active.objectId);
+        if (!currentObj) return;
+        const { isDoor, isWindow } = isOpeningObject(currentObj);
+
+        if (isDoor || isWindow) {
+          // Magnetic CAD wall snapping for doors & windows
+          const tempObj: FloorPlanObject = {
+            ...currentObj,
+            x: newX,
+            y: newY,
+          };
+
+          const snap = snapOpeningToNearestWall(tempObj, rooms, 32, true);
+          if (snap.isSnapped && snap.wallSegment) {
+            newX = snap.snappedX;
+            newY = snap.snappedY;
+            setWallSnapIndicator({
+              p1: snap.wallSegment.p1,
+              p2: snap.wallSegment.p2,
+              roomName: snap.wallSegment.roomName,
+            });
+
+            if (onUpdateObjectRef.current) {
+              onUpdateObjectRef.current(active.objectId, {
+                x: newX,
+                y: newY,
+                rotation: snap.snappedRotation,
+              });
+            }
+            return;
+          } else {
+            setWallSnapIndicator(null);
+          }
+        } else {
+          setWallSnapIndicator(null);
+        }
 
         if (snapToGrid) {
           newX = Math.round(newX / 20) * 20;
@@ -967,9 +1040,9 @@ export const FloorPlanCanvas: React.FC<FloorPlanCanvasProps> = ({
       }
     };
 
-    const handleGlobalMouseUp = () => {
+    const handleGlobalMouseUp = (e: MouseEvent) => {
       if (dragRef.current.type !== 'NONE') {
-        handleMouseUp();
+        handleMouseUp(e);
       }
     };
 
@@ -1296,15 +1369,56 @@ export const FloorPlanCanvas: React.FC<FloorPlanCanvasProps> = ({
   };
 
   // Room Drag (Translate Whole Room)
+  // Requirement: To move a room, it MUST be selected first (showing dashed outline '6 4')!
+  // If not selected, mouse down starts canvas PAN so the user can freely pan the canvas
+  // from anywhere without accidentally dragging rooms. If released without dragging (< 5px),
+  // it selects the room!
   const handleRoomMouseDown = (e: React.MouseEvent, roomId: string) => {
     if (e.button !== 0 || isPreviewMonitoring) return;
     if (toolMode !== 'edit-room' && toolMode !== 'select') return;
+
+    // Alt / Shift -> Always Pan
+    if (e.altKey || e.shiftKey) {
+      e.preventDefault();
+      const panAction: DragMode = {
+        type: 'PAN',
+        startX: e.clientX,
+        startY: e.clientY,
+        startViewBoxX: viewBox.x,
+        startViewBoxY: viewBox.y,
+      };
+      dragRef.current = panAction;
+      setDragMode(panAction);
+      return;
+    }
+
+    const isAlreadySelected = selectedRoomId === roomId;
+
+    if (!isAlreadySelected) {
+      // Room is NOT selected yet.
+      // Do NOT start MOVE_ROOM! Start PAN mode to allow panning the canvas smoothly.
+      const panAction: DragMode = {
+        type: 'PAN',
+        startX: e.clientX,
+        startY: e.clientY,
+        startViewBoxX: viewBox.x,
+        startViewBoxY: viewBox.y,
+      };
+      dragRef.current = panAction;
+      setDragMode(panAction);
+
+      // Record pending room selection on click (if moved < 5px)
+      pendingRoomSelectionRef.current = {
+        roomId,
+        startX: e.clientX,
+        startY: e.clientY,
+      };
+      return;
+    }
+
+    // Room IS ALREADY SELECTED (dashed outline visible):
+    // Now dragging will translate the room!
     e.stopPropagation();
-
-    if (onSelectRoom) onSelectRoom(roomId);
-    onSelectObject(null);
-    if (onSelectDevice) onSelectDevice(null);
-
     const targetRoom = rooms.find((r) => r.id === roomId);
     if (!targetRoom || !targetRoom.polygonCoordinates || targetRoom.polygonCoordinates.length < 3) return;
 
@@ -1681,7 +1795,7 @@ export const FloorPlanCanvas: React.FC<FloorPlanCanvasProps> = ({
                   <svg
                     width={obj.width}
                     height={obj.height}
-                    viewBox="0 0 100 100"
+                    viewBox={extractSvgViewBox(obj.catalogObject.svgContent)}
                     preserveAspectRatio="none"
                     dangerouslySetInnerHTML={{
                       __html: sanitizeSvgInner(obj.catalogObject.svgContent),
@@ -2357,6 +2471,63 @@ export const FloorPlanCanvas: React.FC<FloorPlanCanvasProps> = ({
                   strokeDasharray="3 2"
                 />
                 <circle cx={magneticSnapPoint.x} cy={magneticSnapPoint.y} r="3" fill="#F59E0B" />
+              </g>
+            )}
+
+            {/* Magnetic Wall Snap Guideline Indicator for Doors & Windows */}
+            {wallSnapIndicator && (
+              <g pointerEvents="none" className="animate-in fade-in duration-150">
+                {/* Outer Glow Halo */}
+                <line
+                  x1={wallSnapIndicator.p1.x}
+                  y1={wallSnapIndicator.p1.y}
+                  x2={wallSnapIndicator.p2.x}
+                  y2={wallSnapIndicator.p2.y}
+                  stroke="#A855F7"
+                  strokeWidth="8"
+                  strokeLinecap="round"
+                  opacity="0.35"
+                />
+                {/* Core Crisp Snap Line */}
+                <line
+                  x1={wallSnapIndicator.p1.x}
+                  y1={wallSnapIndicator.p1.y}
+                  x2={wallSnapIndicator.p2.x}
+                  y2={wallSnapIndicator.p2.y}
+                  stroke="#9333EA"
+                  strokeWidth="3.5"
+                  strokeDasharray="6 4"
+                  strokeLinecap="round"
+                />
+                {/* Floating Wall Badge */}
+                <g
+                  transform={`translate(${
+                    (wallSnapIndicator.p1.x + wallSnapIndicator.p2.x) / 2
+                  }, ${
+                    (wallSnapIndicator.p1.y + wallSnapIndicator.p2.y) / 2 - 16
+                  })`}
+                >
+                  <rect
+                    x="-80"
+                    y="-11"
+                    width="160"
+                    height="22"
+                    rx="11"
+                    fill="#7E22CE"
+                    opacity="0.95"
+                  />
+                  <text
+                    x="0"
+                    y="4"
+                    textAnchor="middle"
+                    fill="#FFFFFF"
+                    fontSize="9.5"
+                    fontWeight="bold"
+                    fontFamily="sans-serif"
+                  >
+                    🧲 Menempel: {wallSnapIndicator.roomName || 'Dinding'}
+                  </text>
+                </g>
               </g>
             )}
 

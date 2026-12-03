@@ -74,7 +74,7 @@ import { DeviceControlModal } from '../../components/floor-plan/DeviceControlMod
 import { AutomationRuleModal } from '../../components/automation/AutomationRuleModal';
 import { Button } from '../../components/ui/button';
 import { DeviceSvgIcon, getDeviceVisualTheme } from '../../utils/device-visual';
-import { ProceduralDollhouseViewer } from '../../components/viewer/ProceduralDollhouseViewer';
+import { ProceduralDollhouseViewer, FloorLayerData } from '../../components/viewer/ProceduralDollhouseViewer';
 
 export interface ClientDashboardPageProps {
   initialHouseId?: string;
@@ -191,6 +191,17 @@ export const ClientDashboardPage: React.FC<ClientDashboardPageProps> = ({ initia
   const floorDevices = useMemo(() => {
     return devices.filter((d) => !d.floorId || d.floorId === activeFloorId);
   }, [devices, activeFloorId]);
+
+  // All floor layers for 3D Stacked Dollhouse
+  const floorLayers = useMemo<FloorLayerData[]>(() => {
+    return floors.map((fl) => ({
+      floor: { id: fl.id, name: fl.name, levelNumber: fl.levelNumber },
+      floorPlan: fl.floorPlan,
+      rooms: rooms.filter((r) => (!r.floorId && fl.levelNumber === 1) || r.floorId === fl.id),
+      devices: devices.filter((d) => (!d.floorId && fl.levelNumber === 1) || d.floorId === fl.id),
+      furniture: fl.floorPlan?.objects || [],
+    }));
+  }, [floors, rooms, devices]);
 
   // Filtered devices for quick controls
   const filteredFloorDevices = useMemo(() => {
@@ -317,8 +328,8 @@ export const ClientDashboardPage: React.FC<ClientDashboardPageProps> = ({ initia
       setRefreshing(true);
       const [ov, rms, devs, acts, autos] = await Promise.all([
         dashboardApi.getOverview(houseId),
-        dashboardApi.getRooms(houseId, activeFloorId || undefined),
-        dashboardApi.getDevices(houseId, activeFloorId || undefined),
+        dashboardApi.getRooms(houseId),
+        dashboardApi.getDevices(houseId),
         dashboardApi.getActivities(houseId, 30),
         dashboardApi.getAutomationSummary(houseId),
       ]);
@@ -1083,6 +1094,7 @@ export const ClientDashboardPage: React.FC<ClientDashboardPageProps> = ({ initia
                 rooms={rooms.filter((r) => !r.floorId || r.floorId === activeFloorId)}
                 devices={floorDevices}
                 furniture={currentFloor?.floorPlan?.objects || []}
+                floorLayers={floorLayers}
                 selectedDeviceId={selectedDevice?.id}
                 selectedRoomId={selectedRoomId}
                 onSelectDevice={(dev) => setSelectedDevice(dev)}

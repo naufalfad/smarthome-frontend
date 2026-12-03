@@ -92,7 +92,7 @@ import { GeneratedRoomReference } from '../../utils/room-reference-generator';
 import { CalibrationModal } from '../../components/floor-plan/CalibrationModal';
 import { AutomationListPanel } from '../../components/automation/AutomationListPanel';
 import { useAuthenticatedBlobUrl } from '../../hooks/useAuthenticatedBlobUrl';
-import { ProceduralDollhouseViewer } from '../../components/viewer/ProceduralDollhouseViewer';
+import { ProceduralDollhouseViewer, FloorLayerData } from '../../components/viewer/ProceduralDollhouseViewer';
 
 export const FloorPlanWorkspacePage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -108,6 +108,13 @@ export const FloorPlanWorkspacePage: React.FC = () => {
   const [activeHouse, setActiveHouse] = useState<House | null>(null);
   const [activeFloor, setActiveFloor] = useState<Floor | null>(null);
   const [floorPlan, setFloorPlan] = useState<FloorPlan | null>(null);
+  const [extraFloorLayers, setExtraFloorLayers] = useState<FloorLayerData[]>([]);
+  const [showGhostOverlay, setShowGhostOverlay] = useState<boolean>(true);
+  const [referenceFloorData, setReferenceFloorData] = useState<{
+    floor: Floor;
+    floorPlan: FloorPlan | null;
+    rooms: Room[];
+  } | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -437,6 +444,134 @@ export const FloorPlanWorkspacePage: React.FC = () => {
   useEffect(() => {
     loadInitialData();
   }, [loadInitialData]);
+
+  // Load Reference Lower Floor (Lantai 1) for 2D Ghost Overlay & Scale Sync
+  useEffect(() => {
+    if (!activeHouse?.floors || !activeFloor || activeFloor.levelNumber <= 1) {
+      setReferenceFloorData(null);
+      return;
+    }
+
+    const sortedFloors = [...activeHouse.floors].sort((a, b) => a.levelNumber - b.levelNumber);
+    const refFloor = sortedFloors[0];
+    if (!refFloor || refFloor.id === activeFloor.id) {
+      setReferenceFloorData(null);
+      return;
+    }
+
+    let cancelled = false;
+    Promise.all([
+      floorPlanApi.getPlanByFloor(refFloor.id),
+      roomApi.getRoomsByFloor(refFloor.id),
+    ])
+      .then(([refPlan, refRooms]) => {
+        if (!cancelled) {
+          setReferenceFloorData({
+            floor: refFloor,
+            floorPlan: refPlan,
+            rooms: refRooms,
+          });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setReferenceFloorData(null);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeHouse?.id, activeHouse?.floors, activeFloor?.id, activeFloor?.levelNumber]);
+
+  // Sync Scale (pixelsPerMeter) and Canvas Bounds (viewBox) from Reference Floor (Lantai 1)
+  const handleSyncScaleFromReferenceFloor = useCallback(async () => {
+    if (!floorPlan || !referenceFloorData?.floorPlan) return;
+    const refPlan = referenceFloorData.floorPlan;
+    setSaveStatus('SAVING');
+    try {
+      let latestPlan = await floorPlanApi.updatePlanConfig(floorPlan.id, {
+        viewBoxX: refPlan.viewBoxX,
+        viewBoxY: refPlan.viewBoxY,
+        viewBoxWidth: refPlan.viewBoxWidth,
+        viewBoxHeight: refPlan.viewBoxHeight,
+      });
+
+      if (refPlan.isCalibrated && refPlan.calibrationPoints) {
+        latestPlan = await floorPlanApi.saveCalibration(floorPlan.id, {
+          point1: refPlan.calibrationPoints.point1,
+          point2: refPlan.calibrationPoints.point2,
+          distanceMeters: refPlan.calibrationPoints.distanceMeters,
+        });
+      }
+
+      setFloorPlan((prev) => (prev ? { ...prev, ...latestPlan } : latestPlan));
+      setSaveStatus('SAVED');
+    } catch (err: any) {
+      console.error('Failed to sync scale from reference floor:', err);
+      setSaveStatus('ERROR');
+      setLastErrorMessage(err?.message || 'Gagal menyamakan skala dari lantai acuan');
+    }
+  }, [floorPlan, referenceFloorData]);
+
+  // Load all sibling floors when entering 3D Twin mode for Stacked Multi-Floor Dollhouse
+  useEffect(() => {
+    if (!is3dMode || !activeHouse?.floors || activeHouse.floors.length <= 1) {
+      setExtraFloorLayers([]);
+      return;
+    }
+
+    let cancelled = false;
+    const siblingFloors = activeHouse.floors.filter((f) => f.id !== activeFloor?.id);
+
+    Promise.all(
+      siblingFloors.map(async (fl) => {
+        try {
+          const [plan, rms] = await Promise.all([
+            floorPlanApi.getPlanByFloor(fl.id),
+            roomApi.getRoomsByFloor(fl.id),
+          ]);
+          const devs = plan?.id ? await deviceApi.getDevicesByFloorPlan(plan.id) : [];
+          return {
+            floor: { id: fl.id, name: fl.name, levelNumber: fl.levelNumber },
+            floorPlan: plan,
+            rooms: rms,
+            devices: devs,
+            furniture: plan?.objects || [],
+          } as FloorLayerData;
+        } catch {
+          return {
+            floor: { id: fl.id, name: fl.name, levelNumber: fl.levelNumber },
+            floorPlan: null,
+            rooms: [],
+            devices: [],
+            furniture: [],
+          } as FloorLayerData;
+        }
+      })
+    ).then((layers) => {
+      if (!cancelled) {
+        setExtraFloorLayers(layers);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [is3dMode, activeHouse?.id, activeHouse?.floors, activeFloor?.id]);
+
+  // Merge active floor's live state with sibling floors for 3D Dollhouse
+  const mergedFloorLayers = useMemo<FloorLayerData[]>(() => {
+    if (!activeFloor) return [];
+    const activeLayer: FloorLayerData = {
+      floor: { id: activeFloor.id, name: activeFloor.name, levelNumber: activeFloor.levelNumber },
+      floorPlan,
+      rooms,
+      devices,
+      furniture: floorPlan?.objects || [],
+    };
+    return [activeLayer, ...extraFloorLayers].sort(
+      (a, b) => a.floor.levelNumber - b.floor.levelNumber
+    );
+  }, [activeFloor, floorPlan, rooms, devices, extraFloorLayers]);
 
   // 2. Switch House
   const handleSelectHouse = async (houseId: string) => {
@@ -2129,6 +2264,10 @@ export const FloorPlanWorkspacePage: React.FC = () => {
                 rooms={rooms}
                 devices={devices}
                 furniture={floorPlan.objects || []}
+                floorLayers={mergedFloorLayers}
+                floors={activeHouse?.floors}
+                activeFloorId={activeFloor?.id}
+                onSelectFloor={handleSelectFloor}
                 selectedDeviceId={selectedDeviceId}
                 selectedRoomId={selectedRoomId}
                 onSelectDevice={(d) => setSelectedDeviceId(d ? d.id : null)}
@@ -2194,6 +2333,9 @@ export const FloorPlanWorkspacePage: React.FC = () => {
               canvasTheme={canvasTheme}
               categoryFilter={selectedCategoryTab}
               onClearCategoryFilter={() => setSelectedCategoryTab('Overview')}
+              ghostRooms={referenceFloorData?.rooms || []}
+              showGhostOverlay={showGhostOverlay && !!activeFloor && activeFloor.levelNumber > 1}
+              ghostFloorName={referenceFloorData?.floor.name || 'Lantai 1'}
             />
           )
         ) : (
@@ -2274,6 +2416,36 @@ export const FloorPlanWorkspacePage: React.FC = () => {
                     : 'Skala'}
                 </span>
               </button>
+
+              {activeFloor && activeFloor.levelNumber > 1 && referenceFloorData && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setShowGhostOverlay((v) => !v)}
+                    className={`flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                      showGhostOverlay
+                        ? 'bg-indigo-600 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50 border border-slate-200/70'
+                    }`}
+                    title={`Tampilkan / Sembunyikan bayangan dinding ${referenceFloorData.floor.name} untuk menyelaraskan posisi ruangan`}
+                  >
+                    <Layers className="w-3.5 h-3.5" />
+                    <span className="hidden md:inline">Bayangan {referenceFloorData.floor.name}</span>
+                  </button>
+
+                  {referenceFloorData.floorPlan && (
+                    <button
+                      type="button"
+                      onClick={handleSyncScaleFromReferenceFloor}
+                      className="flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200"
+                      title={`Salin ukuran kanvas & kalibrasi skala dari ${referenceFloorData.floor.name}`}
+                    >
+                      <Ruler className="w-3.5 h-3.5 text-indigo-600" />
+                      <span className="hidden lg:inline">Samakan Skala</span>
+                    </button>
+                  )}
+                </>
+              )}
 
               <button
                 type="button"
@@ -2679,6 +2851,22 @@ export const FloorPlanWorkspacePage: React.FC = () => {
                             )}
                           </div>
                         ))}
+
+                        {activeFloor && activeFloor.levelNumber > 1 && referenceFloorData?.floorPlan && (
+                          <div className="pt-2 border-t border-slate-100 space-y-2">
+                            <p className="text-[11px] text-[#71758E]">
+                              Samakan ukuran kanvas & kalibrasi skala dari {referenceFloorData.floor.name} agar sejajar presisi di 3D.
+                            </p>
+                            <button
+                              type="button"
+                              onClick={handleSyncScaleFromReferenceFloor}
+                              className="w-full py-2 px-3 rounded-xl text-xs font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                            >
+                              <Ruler className="w-3.5 h-3.5 text-indigo-600" />
+                              <span>Samakan Skala ({referenceFloorData.floor.name})</span>
+                            </button>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -2740,6 +2928,9 @@ export const FloorPlanWorkspacePage: React.FC = () => {
                   onOpenUploadBackground={() => setIsUploadBgOpen(true)}
                   onDeleteBackground={handleDeleteBackground}
                   onClose={() => setSelectedObjectId(null)}
+                  referenceFloorName={referenceFloorData?.floor.name}
+                  canSyncFromReference={!!activeFloor && activeFloor.levelNumber > 1 && !!referenceFloorData?.floorPlan}
+                  onSyncFromReference={handleSyncScaleFromReferenceFloor}
                 />
               ) : null}
             </aside>

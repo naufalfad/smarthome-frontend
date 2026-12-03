@@ -232,6 +232,34 @@ class DeviceApiService {
     );
   }
 
+  public async getProviders(): Promise<ProviderStatus[]> {
+    return httpClient.get<ProviderStatus[]>(
+      '/devices/providers',
+      'Gagal memuat daftar provider IoT'
+    );
+  }
+
+  public async testConnection(
+    id: string,
+    payload?: {
+      providerType?: string;
+      providerConfig?: Record<string, any>;
+    }
+  ): Promise<{
+    ok: boolean;
+    providerType: string;
+    latencyMs: number;
+    message: string;
+    remoteState?: string;
+    attributes?: Record<string, any>;
+  }> {
+    return httpClient.post(
+      `/devices/${id}/test-connection`,
+      payload || {},
+      'Gagal mengetes koneksi perangkat'
+    );
+  }
+
   public async getProviderStatuses(): Promise<ProviderStatus[]> {
     return httpClient.get<ProviderStatus[]>(
       '/providers/status',

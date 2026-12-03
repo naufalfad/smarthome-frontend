@@ -57,6 +57,16 @@ export const DeviceInspectorPanel: React.FC<DeviceInspectorPanelProps> = ({
   const [status, setStatus] = useState<string>('OFFLINE');
   const [capabilities, setCapabilities] = useState<DeviceCapability[]>([]);
   const [config, setConfig] = useState<Record<string, any>>({});
+  const [providerType, setProviderType] = useState<string>('VIRTUAL');
+  const [controlMode, setControlMode] = useState<'DIRECT' | 'POWER_PROXY'>('DIRECT');
+  const [providerConfig, setProviderConfig] = useState<Record<string, any>>({});
+  const [isTestingConnection, setIsTestingConnection] = useState(false);
+  const [isSavingProvider, setIsSavingProvider] = useState(false);
+  const [testResult, setTestResult] = useState<{
+    ok: boolean;
+    message: string;
+    latencyMs?: number;
+  } | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const prevDeviceIdRef = React.useRef<string | null>(null);
 
@@ -70,6 +80,11 @@ export const DeviceInspectorPanel: React.FC<DeviceInspectorPanelProps> = ({
         setManualRoomName(device.manualRoomName || '');
         setIconSize(device.iconWidth || 48);
         setRotation(device.rotation || 0);
+        setProviderType(device.providerType || 'VIRTUAL');
+        const pCfg = (device.providerConfig as Record<string, any>) || {};
+        setControlMode(pCfg.controlMode === 'POWER_PROXY' ? 'POWER_PROXY' : 'DIRECT');
+        setProviderConfig(pCfg);
+        setTestResult(null);
       }
       setIntegrationStatus(device.integrationStatus || 'UNCONFIGURED');
       setStatus(device.status || 'OFFLINE');
@@ -445,49 +460,303 @@ export const DeviceInspectorPanel: React.FC<DeviceInspectorPanelProps> = ({
           </div>
         </div>
 
-        {/* Phase 6: Hardware Abstraction & Provider Details */}
-        <div className="space-y-2 p-3 rounded-xl bg-purple-50/50 border border-purple-200/80">
+        {/* Phase 6 & Multi-Brand: Hardware Abstraction & Smart Plug Proxy Configuration */}
+        <div className="space-y-2.5 p-3 rounded-xl bg-purple-50/50 border border-purple-200/80">
           <div className="flex items-center justify-between text-xs font-bold text-[#181829]">
             <div className="flex items-center gap-1.5">
               <Server className="w-3.5 h-3.5 text-purple-600" />
-              <span>Provider & Koneksi</span>
+              <span>Koneksi Hardware & Integrasi IoT</span>
             </div>
             <span className="text-[10px] font-mono font-bold text-purple-700 bg-purple-100 px-2 py-0.5 rounded-md">
-              {device.providerType || 'VIRTUAL'}
+              {providerType}
             </span>
           </div>
 
           <div className="grid grid-cols-2 gap-2 text-xs">
             <div className="p-2 rounded-lg bg-white border border-purple-100 flex flex-col justify-between">
-              <span className="text-[10px] text-slate-400 font-bold uppercase">Status Koneksi</span>
-              <div className="flex items-center gap-1.5 mt-1 font-bold text-emerald-600">
+              <span className="text-[10px] text-slate-400 font-bold uppercase">Status</span>
+              <div className="flex items-center gap-1.5 mt-0.5 font-bold text-emerald-600">
                 <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
                 <span>{device.connectionStatus || 'ONLINE'}</span>
               </div>
             </div>
 
             <div className="p-2 rounded-lg bg-white border border-purple-100 flex flex-col justify-between">
-              <span className="text-[10px] text-slate-400 font-bold uppercase">Sumber Data</span>
-              <div className="mt-1 font-mono font-bold text-purple-800 text-[11px]">
-                {device.dataSource || 'SIMULATION'}
+              <span className="text-[10px] text-slate-400 font-bold uppercase">Sumber</span>
+              <div className="mt-0.5 font-mono font-bold text-purple-800 text-[11px]">
+                {providerType === 'VIRTUAL' ? 'SIMULATION' : 'HARDWARE'}
               </div>
             </div>
           </div>
 
-          <div className="p-2 rounded-lg bg-white border border-purple-100 flex items-center justify-between text-[10.5px]">
-            <span className="text-slate-500 font-medium">Sinkronisasi Live:</span>
-            <div className="flex items-center gap-1.5 text-emerald-600 font-mono font-semibold">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-ping" />
-              <span>
-                {device.lastSeenAt
-                  ? new Date(device.lastSeenAt).toLocaleTimeString()
-                  : 'Aktif'}
-              </span>
+          {/* Mode Kontrol Alat (Direct vs Smart Plug Proxy) */}
+          <div className="space-y-1">
+            <label className="text-[10.5px] font-bold text-slate-600 block">
+              Mode Kontrol Perangkat
+            </label>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => setControlMode('DIRECT')}
+                className={`py-1.5 px-2 rounded-lg text-[10.5px] font-bold border transition-all cursor-pointer ${
+                  controlMode === 'DIRECT'
+                    ? 'bg-purple-600 text-white border-purple-700 shadow-xs'
+                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                Smart IoT Asli
+              </button>
+              <button
+                type="button"
+                onClick={() => setControlMode('POWER_PROXY')}
+                className={`py-1.5 px-2 rounded-lg text-[10.5px] font-bold border transition-all cursor-pointer ${
+                  controlMode === 'POWER_PROXY'
+                    ? 'bg-amber-500 text-slate-950 border-amber-600 shadow-xs'
+                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                }`}
+                title="Untuk alat jadul (seperti AC lama/kipas biasa) yang dikontrol lewat Smart Plug Wi-Fi"
+              >
+                🔌 Via Smart Plug
+              </button>
             </div>
+            {controlMode === 'POWER_PROXY' && (
+              <p className="text-[10px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1 leading-snug">
+                Mode <strong>Smart Plug Proxy</strong>: Ikon perangkat ini tetap tampil di denah, namun perintah ON/OFF diteruskan ke colokan pintar (suhu/fitur tambahan dinonaktifkan).
+              </p>
+            )}
           </div>
 
-          <div className="text-[10px] text-purple-700 font-medium leading-tight">
-            ⚡ Beroperasi melalui <strong>Virtual Device Provider</strong> (Simulated Engine).
+          {/* Pilihan Provider */}
+          <div className="space-y-1">
+            <label className="text-[10.5px] font-bold text-slate-600 block">
+              Protokol / Ekosistem IoT
+            </label>
+            <select
+              value={providerType}
+              onChange={(e) => {
+                setProviderType(e.target.value);
+                setTestResult(null);
+              }}
+              className="w-full px-2.5 py-1.5 text-xs font-semibold bg-white border border-purple-200 rounded-lg text-slate-800 focus:outline-none focus:ring-2 focus:ring-purple-400"
+            >
+              <option value="VIRTUAL">VIRTUAL (Simulator Bawaan)</option>
+              <option value="HOME_ASSISTANT">Home Assistant (Tuya / Bardi / Zigbee)</option>
+              <option value="HTTP_WEBHOOK">HTTP / REST Webhook (Shelly / Tasmota)</option>
+            </select>
+          </div>
+
+          {/* Dynamic Form: HOME_ASSISTANT */}
+          {providerType === 'HOME_ASSISTANT' && (
+            <div className="space-y-2 pt-1 border-t border-purple-200/60">
+              <div>
+                <label className="text-[10px] font-bold text-slate-500 block mb-0.5">
+                  Home Assistant URL
+                </label>
+                <input
+                  type="text"
+                  placeholder="http://192.168.1.50:8123"
+                  value={providerConfig.baseUrl || ''}
+                  onChange={(e) =>
+                    setProviderConfig((prev) => ({ ...prev, baseUrl: e.target.value }))
+                  }
+                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg font-mono focus:outline-none focus:ring-2 focus:ring-purple-400"
+                />
+              </div>
+              <div>
+                <label className="text-[10px] font-bold text-slate-500 block mb-0.5">
+                  {controlMode === 'POWER_PROXY'
+                    ? 'Entity ID Smart Plug (contoh: switch.plug_ac)'
+                    : 'Entity ID Perangkat (contoh: climate.ac_kamar)'}
+                </label>
+                <input
+                  type="text"
+                  placeholder={
+                    controlMode === 'POWER_PROXY'
+                      ? 'switch.smart_plug_ac_kamar'
+                      : 'climate.ac_kamar'
+                  }
+                  value={providerConfig.entityId || ''}
+                  onChange={(e) =>
+                    setProviderConfig((prev) => ({ ...prev, entityId: e.target.value }))
+                  }
+                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg font-mono focus:outline-none focus:ring-2 focus:ring-purple-400"
+                />
+              </div>
+              <div>
+                <label className="text-[10px] font-bold text-slate-500 block mb-0.5">
+                  Long-Lived Access Token
+                </label>
+                <input
+                  type="password"
+                  placeholder="eyJhbGciOiJIUzI1NiIs..."
+                  value={providerConfig.accessToken || ''}
+                  onChange={(e) =>
+                    setProviderConfig((prev) => ({ ...prev, accessToken: e.target.value }))
+                  }
+                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg font-mono focus:outline-none focus:ring-2 focus:ring-purple-400"
+                />
+              </div>
+            </div>
+          )}
+
+          {/* Dynamic Form: HTTP_WEBHOOK */}
+          {providerType === 'HTTP_WEBHOOK' && (
+            <div className="space-y-2 pt-1 border-t border-purple-200/60">
+              <div>
+                <label className="text-[10px] font-bold text-slate-500 block mb-0.5">
+                  URL Turn ON ({controlMode === 'POWER_PROXY' ? 'Smart Plug ON' : 'Nyalakan'})
+                </label>
+                <input
+                  type="text"
+                  placeholder="http://192.168.1.77/cm?cmnd=Power%20On"
+                  value={providerConfig.turnOnUrl || ''}
+                  onChange={(e) =>
+                    setProviderConfig((prev) => ({ ...prev, turnOnUrl: e.target.value }))
+                  }
+                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg font-mono focus:outline-none focus:ring-2 focus:ring-purple-400"
+                />
+              </div>
+              <div>
+                <label className="text-[10px] font-bold text-slate-500 block mb-0.5">
+                  URL Turn OFF ({controlMode === 'POWER_PROXY' ? 'Smart Plug OFF' : 'Matikan'})
+                </label>
+                <input
+                  type="text"
+                  placeholder="http://192.168.1.77/cm?cmnd=Power%20Off"
+                  value={providerConfig.turnOffUrl || ''}
+                  onChange={(e) =>
+                    setProviderConfig((prev) => ({ ...prev, turnOffUrl: e.target.value }))
+                  }
+                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg font-mono focus:outline-none focus:ring-2 focus:ring-purple-400"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <div>
+                  <label className="text-[10px] font-bold text-slate-500 block mb-0.5">
+                    Method
+                  </label>
+                  <select
+                    value={providerConfig.method || 'POST'}
+                    onChange={(e) =>
+                      setProviderConfig((prev) => ({ ...prev, method: e.target.value }))
+                    }
+                    className="w-full px-2 py-1.5 text-xs bg-white border border-slate-200 rounded-lg font-mono"
+                  >
+                    <option value="POST">POST</option>
+                    <option value="GET">GET</option>
+                    <option value="PUT">PUT</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="text-[10px] font-bold text-slate-500 block mb-0.5">
+                    Status JSON Key
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="data.relay_state"
+                    value={providerConfig.statusPath || ''}
+                    onChange={(e) =>
+                      setProviderConfig((prev) => ({ ...prev, statusPath: e.target.value }))
+                    }
+                    className="w-full px-2 py-1.5 text-xs bg-white border border-slate-200 rounded-lg font-mono"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="text-[10px] font-bold text-slate-500 block mb-0.5">
+                  Status URL (Opsional untuk cek live state)
+                </label>
+                <input
+                  type="text"
+                  placeholder="http://192.168.1.77/status"
+                  value={providerConfig.statusUrl || ''}
+                  onChange={(e) =>
+                    setProviderConfig((prev) => ({ ...prev, statusUrl: e.target.value }))
+                  }
+                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg font-mono focus:outline-none focus:ring-2 focus:ring-purple-400"
+                />
+              </div>
+            </div>
+          )}
+
+          {/* Connection Test Result Banner */}
+          {testResult && (
+            <div
+              className={`p-2 rounded-lg text-[10.5px] font-medium border ${
+                testResult.ok
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-rose-50 border-rose-200 text-rose-800'
+              }`}
+            >
+              <div className="font-bold flex items-center justify-between">
+                <span>{testResult.ok ? '✅ Koneksi Berhasil' : '❌ Koneksi Gagal'}</span>
+                {testResult.latencyMs !== undefined && (
+                  <span className="font-mono text-[10px]">{testResult.latencyMs}ms</span>
+                )}
+              </div>
+              <p className="mt-0.5 leading-snug">{testResult.message}</p>
+            </div>
+          )}
+
+          {/* Action Buttons: Tes Koneksi & Simpan Integrasi */}
+          <div className="flex items-center gap-1.5 pt-1">
+            <button
+              type="button"
+              disabled={isTestingConnection}
+              onClick={async () => {
+                setIsTestingConnection(true);
+                setTestResult(null);
+                try {
+                  const res = await deviceApi.testConnection(device.id, {
+                    providerType,
+                    providerConfig: { ...providerConfig, controlMode },
+                  });
+                  setTestResult({
+                    ok: res.ok,
+                    message: res.message,
+                    latencyMs: res.latencyMs,
+                  });
+                } catch (err: any) {
+                  setTestResult({
+                    ok: false,
+                    message: err?.message || 'Gagal menjalankan tes koneksi.',
+                  });
+                } finally {
+                  setIsTestingConnection(false);
+                }
+              }}
+              className="flex-1 py-1.5 px-2.5 rounded-lg text-[11px] font-bold bg-white hover:bg-purple-100 text-purple-800 border border-purple-300 transition-colors cursor-pointer disabled:opacity-50"
+            >
+              {isTestingConnection ? 'Menguji...' : 'Tes Koneksi'}
+            </button>
+
+            <button
+              type="button"
+              disabled={isSavingProvider}
+              onClick={async () => {
+                setIsSavingProvider(true);
+                try {
+                  await onUpdateDevice(device.id, {
+                    providerType,
+                    providerConfig: { ...providerConfig, controlMode },
+                  });
+                  setTestResult({
+                    ok: true,
+                    message: 'Konfigurasi provider & mode kontrol berhasil disimpan.',
+                  });
+                } catch (err: any) {
+                  setTestResult({
+                    ok: false,
+                    message: err?.message || 'Gagal menyimpan konfigurasi provider.',
+                  });
+                } finally {
+                  setIsSavingProvider(false);
+                }
+              }}
+              className="flex-1 py-1.5 px-2.5 rounded-lg text-[11px] font-bold bg-purple-600 hover:bg-purple-700 text-white shadow-xs transition-colors cursor-pointer disabled:opacity-50"
+            >
+              {isSavingProvider ? 'Menyimpan...' : 'Simpan Integrasi'}
+            </button>
           </div>
         </div>
 

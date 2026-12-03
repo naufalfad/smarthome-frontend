@@ -69,6 +69,12 @@ export const DeviceControlModal: React.FC<DeviceControlModalProps> = ({
   }, [device]);
 
   const catalogItem = device.catalogItem;
+  const isPowerProxy =
+    ((device.providerConfig as Record<string, any> | undefined)?.controlMode || 'DIRECT') ===
+    'POWER_PROXY';
+  const effectiveCapabilities = isPowerProxy
+    ? capabilities.filter((c) => c.property === 'power' || !c.controllable)
+    : capabilities;
   const iconName = catalogItem?.icon || device.type;
   const IconComponent = getDeviceIconComponent(iconName);
   const itemColor = catalogItem?.color || '#8B5CF6';
@@ -294,8 +300,17 @@ export const DeviceControlModal: React.FC<DeviceControlModalProps> = ({
           ) : (
             /* CONTROLLABLE DEVICE VIEW */
             <div className="space-y-4">
+              {isPowerProxy && (
+                <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-[11px] font-medium flex items-center justify-between">
+                  <span>🔌 <strong>Mode Smart Plug Proxy</strong> — Kontrol aliran listrik ON/OFF</span>
+                  <span className="font-mono text-[10px] font-bold text-amber-700 bg-amber-100 px-1.5 py-0.5 rounded">
+                    {device.providerType || 'VIRTUAL'}
+                  </span>
+                </div>
+              )}
+
               {/* Primary Power / Lock Switch */}
-              {capabilities.some((c) => c.property === 'power') && (
+              {effectiveCapabilities.some((c) => c.property === 'power') && (
                 <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 flex items-center justify-between">
                   <div>
                     <span className="text-xs font-bold text-slate-900 block">Daya Utama</span>
@@ -322,7 +337,7 @@ export const DeviceControlModal: React.FC<DeviceControlModalProps> = ({
                 </div>
               )}
 
-              {capabilities.some((c) => c.property === 'lockState') && (
+              {effectiveCapabilities.some((c) => c.property === 'lockState') && (
                 <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 flex items-center justify-between">
                   <div>
                     <span className="text-xs font-bold text-slate-900 block">Status Kunci Pintu</span>
@@ -346,9 +361,9 @@ export const DeviceControlModal: React.FC<DeviceControlModalProps> = ({
               )}
 
               {/* Read-only Live Telemetry Properties (e.g. Current Temp on AC, Power Draw) */}
-              {capabilities.some((c) => !c.controllable) && (
+              {effectiveCapabilities.some((c) => !c.controllable) && (
                 <div className="grid grid-cols-2 gap-2 p-3 bg-purple-50/60 rounded-2xl border border-purple-100/80">
-                  {capabilities
+                  {effectiveCapabilities
                     .filter((c) => !c.controllable)
                     .map((cap) => {
                       const val = config[cap.property] ?? cap.defaultValue;
@@ -367,7 +382,7 @@ export const DeviceControlModal: React.FC<DeviceControlModalProps> = ({
               )}
 
               {/* Number Controls (Brightness, Target Temp, etc.) */}
-              {capabilities
+              {effectiveCapabilities
                 .filter((c) => c.controllable && c.type === 'number')
                 .map((cap) => {
                   const numVal = Number(config[cap.property] ?? cap.defaultValue);
@@ -398,7 +413,7 @@ export const DeviceControlModal: React.FC<DeviceControlModalProps> = ({
                 })}
 
               {/* Enum Controls (AC Mode, Fan Speed) */}
-              {capabilities
+              {effectiveCapabilities
                 .filter((c) => c.controllable && c.type === 'enum' && c.property !== 'lockState')
                 .map((cap) => {
                   const currentVal = config[cap.property] ?? cap.defaultValue;

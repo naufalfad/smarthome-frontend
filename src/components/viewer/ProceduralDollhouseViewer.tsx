@@ -13,6 +13,7 @@ import {
   Lightbulb,
   Tag,
   Eye,
+  EyeOff,
   Sliders,
   CheckCircle2,
   Lock,
@@ -45,11 +46,20 @@ import { getRotatedFrameCenter } from '../../utils/wall-snapping';
 export type CameraPreset = 'ISO' | 'TOP' | 'FRONT' | 'RESET';
 export type WallMode = 'cutaway' | 'full';
 
+export interface FloorLayerData {
+  floor: { id: string; name: string; levelNumber: number };
+  floorPlan?: FloorPlan | null;
+  rooms: (DashboardRoom | Room)[];
+  devices: IoTDevice[];
+  furniture?: FloorPlanObject[];
+}
+
 export interface ProceduralDollhouseViewerProps {
   floorPlan?: FloorPlan | null;
   rooms: (DashboardRoom | Room)[];
   devices: IoTDevice[];
   furniture?: FloorPlanObject[];
+  floorLayers?: FloorLayerData[];
   selectedDeviceId?: string | null;
   selectedRoomId?: string | null;
   onSelectDevice?: (dev: IoTDevice | null) => void;
@@ -394,6 +404,176 @@ const FurnitureMesh: React.FC<FurnitureMeshProps> = ({ object, to3DX, to3DZ, sca
         <Html position={[0, h + 0.35, 0]} center distanceFactor={14} style={{ pointerEvents: 'none' }}>
           <div className="px-2 py-1 rounded-lg bg-slate-900/90 text-white text-[10px] font-bold shadow-md whitespace-nowrap border border-slate-700 animate-in fade-in zoom-in-95 pointer-events-none">
             {object.name}
+          </div>
+        </Html>
+      )}
+    </group>
+  );
+};
+
+// ============================================================================
+// PROCEDURAL 3D ARCHITECTURAL STAIRCASE COMPONENT (STRAIGHT & L-SHAPED)
+// ============================================================================
+
+const StaircaseMesh: React.FC<FurnitureMeshProps> = ({ object, to3DX, to3DZ, scale }) => {
+  const [hovered, setHovered] = useState<boolean>(false);
+
+  const objW = object.width || 60;
+  const objH = object.height || 160;
+  const centerX = (object.x || 0) + objW / 2;
+  const centerY = (object.y || 0) + objH / 2;
+
+  const posX = to3DX(centerX);
+  const posZ = to3DZ(centerY);
+  const rotY = -((object.rotation || 0) * Math.PI) / 180;
+
+  const ppmScale = scale && scale > 10 ? scale : 50;
+  const w = Math.max(0.8, objW / ppmScale);
+  const d = Math.max(1.2, objH / ppmScale);
+  const totalHeight = 3.0; // Reaches full 3.0m upper story
+  const isLShape =
+    (object.name || '').toLowerCase().includes('l-shape') ||
+    (object.catalogObject?.assetPath || '').includes('l-shape');
+
+  const stepsCount = 12;
+
+  return (
+    <group
+      position={[posX, 0, posZ]}
+      rotation={[0, rotY, 0]}
+      onPointerOver={(e) => {
+        e.stopPropagation();
+        setHovered(true);
+        document.body.style.cursor = 'pointer';
+      }}
+      onPointerOut={(e) => {
+        e.stopPropagation();
+        setHovered(false);
+        document.body.style.cursor = 'default';
+      }}
+    >
+      {!isLShape ? (
+        /* STRAIGHT STAIRCASE: 12 steps ascending from +Z (bottom) to -Z (top) */
+        <group>
+          {Array.from({ length: stepsCount }).map((_, idx) => {
+            const stepRise = totalHeight / stepsCount;
+            const stepRun = d / stepsCount;
+            const yPos = stepRise * (idx + 0.5);
+            const zPos = d / 2 - stepRun * (idx + 0.5);
+            return (
+              <group key={idx} position={[0, yPos, zPos]}>
+                {/* Riser / Support */}
+                <mesh position={[0, -stepRise * 0.15, 0]} castShadow receiveShadow>
+                  <boxGeometry args={[w * 0.92, stepRise * 0.85, stepRun * 0.95]} />
+                  <meshStandardMaterial color="#334155" roughness={0.6} metalness={0.2} />
+                </mesh>
+                {/* Oak Wood Tread */}
+                <mesh position={[0, stepRise * 0.35, 0]} castShadow receiveShadow>
+                  <boxGeometry args={[w, 0.045, stepRun * 1.04]} />
+                  <meshStandardMaterial color="#B45309" roughness={0.4} metalness={0.1} />
+                </mesh>
+              </group>
+            );
+          })}
+          {/* Left & Right Steel Handrails */}
+          {[-w / 2 + 0.03, w / 2 - 0.03].map((railX, rIdx) => {
+            const railLen = Math.hypot(d, totalHeight);
+            const slopeAngle = Math.atan2(totalHeight, d);
+            return (
+              <group key={rIdx}>
+                {/* Bottom & Top Posts */}
+                <mesh position={[railX, 0.45, d / 2 - 0.05]} castShadow>
+                  <cylinderGeometry args={[0.02, 0.02, 0.9, 10]} />
+                  <meshStandardMaterial color="#94A3B8" roughness={0.25} metalness={0.8} />
+                </mesh>
+                <mesh position={[railX, totalHeight + 0.45, -d / 2 + 0.05]} castShadow>
+                  <cylinderGeometry args={[0.02, 0.02, 0.9, 10]} />
+                  <meshStandardMaterial color="#94A3B8" roughness={0.25} metalness={0.8} />
+                </mesh>
+                {/* Sloped Handrail Bar */}
+                <mesh
+                  position={[railX, totalHeight / 2 + 0.9, 0]}
+                  rotation={[slopeAngle - Math.PI / 2, 0, 0]}
+                  castShadow
+                >
+                  <cylinderGeometry args={[0.022, 0.022, railLen, 12]} />
+                  <meshStandardMaterial color="#CBD5E1" roughness={0.2} metalness={0.85} />
+                </mesh>
+              </group>
+            );
+          })}
+        </group>
+      ) : (
+        /* L-SHAPED STAIRCASE: 5 lower steps -> mid-landing -> 6 upper steps turning right */
+        <group>
+          {(() => {
+            const runW = Math.min(w * 0.48, 1.0);
+            const landingD = Math.min(d * 0.4, 1.0);
+            const lowerSteps = 5;
+            const upperSteps = 6;
+            const stepRise = totalHeight / (lowerSteps + upperSteps + 1);
+            const lowerRun = (d - landingD) / lowerSteps;
+            const upperRun = (w - runW) / upperSteps;
+            const landingY = stepRise * (lowerSteps + 0.5);
+
+            return (
+              <>
+                {/* Lower Flight along -Z */}
+                {Array.from({ length: lowerSteps }).map((_, idx) => {
+                  const yPos = stepRise * (idx + 0.5);
+                  const zPos = d / 2 - lowerRun * (idx + 0.5);
+                  return (
+                    <group key={`l-${idx}`} position={[-w / 2 + runW / 2, yPos, zPos]}>
+                      <mesh position={[0, -stepRise * 0.15, 0]} castShadow receiveShadow>
+                        <boxGeometry args={[runW * 0.92, stepRise * 0.85, lowerRun * 0.95]} />
+                        <meshStandardMaterial color="#334155" roughness={0.6} />
+                      </mesh>
+                      <mesh position={[0, stepRise * 0.35, 0]} castShadow receiveShadow>
+                        <boxGeometry args={[runW, 0.045, lowerRun * 1.04]} />
+                        <meshStandardMaterial color="#B45309" roughness={0.4} />
+                      </mesh>
+                    </group>
+                  );
+                })}
+
+                {/* Mid-Landing Platform */}
+                <mesh
+                  position={[-w / 2 + runW / 2, landingY + stepRise * 0.2, -d / 2 + landingD / 2]}
+                  castShadow
+                  receiveShadow
+                >
+                  <boxGeometry args={[runW, 0.12, landingD]} />
+                  <meshStandardMaterial color="#B45309" roughness={0.4} />
+                </mesh>
+
+                {/* Upper Flight along +X */}
+                {Array.from({ length: upperSteps }).map((_, idx) => {
+                  const yPos = stepRise * (lowerSteps + 1 + idx + 0.5);
+                  const xPos = -w / 2 + runW + upperRun * (idx + 0.5);
+                  return (
+                    <group key={`u-${idx}`} position={[xPos, yPos, -d / 2 + landingD / 2]}>
+                      <mesh position={[0, -stepRise * 0.15, 0]} castShadow receiveShadow>
+                        <boxGeometry args={[upperRun * 0.95, stepRise * 0.85, landingD * 0.92]} />
+                        <meshStandardMaterial color="#334155" roughness={0.6} />
+                      </mesh>
+                      <mesh position={[0, stepRise * 0.35, 0]} castShadow receiveShadow>
+                        <boxGeometry args={[upperRun * 1.04, 0.045, landingD]} />
+                        <meshStandardMaterial color="#B45309" roughness={0.4} />
+                      </mesh>
+                    </group>
+                  );
+                })}
+              </>
+            );
+          })()}
+        </group>
+      )}
+
+      {/* Floating Info Badge */}
+      {hovered && (
+        <Html position={[0, totalHeight + 0.25, 0]} center distanceFactor={14} style={{ pointerEvents: 'none' }}>
+          <div className="px-2.5 py-1 rounded-lg bg-slate-900/95 text-white text-[10px] font-bold shadow-md whitespace-nowrap border border-amber-500/40 pointer-events-none">
+            🪜 {object.name} • Penghubung Lantai
           </div>
         </Html>
       )}
@@ -1594,7 +1774,109 @@ interface ProceduralRoomProps {
   onSelect?: (roomId: string) => void;
   openings?: FloorPlanObject[];
   scale?: number;
+  hasFloorSlab?: boolean;
+  stairOpenings?: FloorPlanObject[];
 }
+
+const isPointInPoly2D = (pt: { x: number; y: number }, poly: { x: number; y: number }[]): boolean => {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i].x, yi = poly[i].y;
+    const xj = poly[j].x, yj = poly[j].y;
+    const intersect = yi > pt.y !== yj > pt.y && pt.x < ((xj - xi) * (pt.y - yi)) / (yj - yi + 1e-9) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+};
+
+const getStairHoleInRoomShape = (
+  stair: FloorPlanObject,
+  roomShapePts: { x: number; y: number }[],
+  to3DX: (x: number) => number,
+  to3DZ: (y: number) => number,
+  scale: number
+): { x: number; y: number }[] | null => {
+  const objW = stair.width || 60;
+  const objH = stair.height || 160;
+  const cx = (stair.x || 0) + objW / 2;
+  const cy = (stair.y || 0) + objH / 2;
+  const posX = to3DX(cx);
+  const posZ = to3DZ(cy);
+  const ppmScale = scale > 10 ? scale : 50;
+  const w = Math.max(0.8, objW / ppmScale);
+  const d = Math.max(1.2, objH / ppmScale);
+  const rotY = -((stair.rotation || 0) * Math.PI) / 180;
+  const cosR = Math.cos(rotY);
+  const sinR = Math.sin(rotY);
+
+  const localCorners = [
+    { lx: -w / 2, lz: -d / 2 },
+    { lx: w / 2, lz: -d / 2 },
+    { lx: w / 2, lz: d / 2 },
+    { lx: -w / 2, lz: d / 2 },
+  ];
+
+  // Convert to THREE.Shape 2D coords: (worldX, -worldZ)
+  const rawCorners = localCorners.map(({ lx, lz }) => {
+    const wx = posX + lx * cosR + lz * sinR;
+    const wz = posZ - lx * sinR + lz * cosR;
+    return { x: wx, y: -wz };
+  });
+
+  const centerPt = { x: posX, y: -posZ };
+  const insideCorners = rawCorners.filter((c) => isPointInPoly2D(c, roomShapePts));
+  const centerInside = isPointInPoly2D(centerPt, roomShapePts);
+
+  if (!centerInside && insideCorners.length === 0) {
+    return null;
+  }
+
+  // If all 4 corners are strictly inside the room, use them directly
+  if (insideCorners.length === 4) {
+    return rawCorners;
+  }
+
+  // Otherwise clamp outside corners inward toward an inside anchor so earcut never self-intersects
+  const anchor = centerInside
+    ? centerPt
+    : {
+        x: insideCorners.reduce((s, p) => s + p.x, 0) / insideCorners.length,
+        y: insideCorners.reduce((s, p) => s + p.y, 0) / insideCorners.length,
+      };
+
+  const clampedCorners = rawCorners.map((c) => {
+    if (isPointInPoly2D(c, roomShapePts)) return c;
+    let lo = 0;
+    let hi = 1;
+    for (let iter = 0; iter < 12; iter++) {
+      const mid = (lo + hi) / 2;
+      const testPt = {
+        x: anchor.x + (c.x - anchor.x) * mid,
+        y: anchor.y + (c.y - anchor.y) * mid,
+      };
+      if (isPointInPoly2D(testPt, roomShapePts)) {
+        lo = mid;
+      } else {
+        hi = mid;
+      }
+    }
+    const safeT = Math.max(0, lo - 0.02);
+    return {
+      x: anchor.x + (c.x - anchor.x) * safeT,
+      y: anchor.y + (c.y - anchor.y) * safeT,
+    };
+  });
+
+  // Compute signed area to ensure non-degenerate hole (> 0.15 m²)
+  let area2 = 0;
+  for (let i = 0; i < clampedCorners.length; i++) {
+    const p1 = clampedCorners[i];
+    const p2 = clampedCorners[(i + 1) % clampedCorners.length];
+    area2 += p1.x * p2.y - p2.x * p1.y;
+  }
+  if (Math.abs(area2) / 2 < 0.15) return null;
+  return clampedCorners;
+};
 
 const ProceduralRoom: React.FC<ProceduralRoomProps> = ({
   room,
@@ -1606,6 +1888,8 @@ const ProceduralRoom: React.FC<ProceduralRoomProps> = ({
   onSelect,
   openings,
   scale,
+  hasFloorSlab = false,
+  stairOpenings = [],
 }) => {
   const [hovered, setHovered] = useState<boolean>(false);
 
@@ -1629,16 +1913,42 @@ const ProceduralRoom: React.FC<ProceduralRoomProps> = ({
     };
   }, [rawCoords, to3DX, to3DZ]);
 
-  // Generate Floor Shape
-  const floorGeometry = useMemo(() => {
+  // Generate Floor Shape & Optional Upper-Story Slab (with Stairwell Openings cut out)
+  const { floorGeometry, slabGeometry, stairHolePolys } = useMemo(() => {
+    const shapePts = points3D.map((p) => ({ x: p.x, y: -p.z }));
     const shape = new THREE.Shape();
-    shape.moveTo(points3D[0].x, -points3D[0].z);
-    for (let i = 1; i < points3D.length; i++) {
-      shape.lineTo(points3D[i].x, -points3D[i].z);
+    shape.moveTo(shapePts[0].x, shapePts[0].y);
+    for (let i = 1; i < shapePts.length; i++) {
+      shape.lineTo(shapePts[i].x, shapePts[i].y);
     }
     shape.closePath();
-    return new THREE.ShapeGeometry(shape);
-  }, [points3D]);
+
+    const holePolys: { x: number; y: number }[][] = [];
+    if (hasFloorSlab && stairOpenings && stairOpenings.length > 0) {
+      const ppmScale = scale && scale > 10 ? scale : 50;
+      for (const stair of stairOpenings) {
+        const hole = getStairHoleInRoomShape(stair, shapePts, to3DX, to3DZ, ppmScale);
+        if (hole && hole.length >= 3) {
+          const holePath = new THREE.Path();
+          holePath.moveTo(hole[0].x, hole[0].y);
+          for (let k = 1; k < hole.length; k++) {
+            holePath.lineTo(hole[k].x, hole[k].y);
+          }
+          holePath.closePath();
+          shape.holes.push(holePath);
+          holePolys.push(hole);
+        }
+      }
+    }
+
+    return {
+      floorGeometry: new THREE.ShapeGeometry(shape),
+      slabGeometry: hasFloorSlab
+        ? new THREE.ExtrudeGeometry(shape, { depth: 0.14, bevelEnabled: false })
+        : null,
+      stairHolePolys: holePolys,
+    };
+  }, [points3D, hasFloorSlab, stairOpenings, scale, to3DX, to3DZ]);
 
   // Generate Floor Border Line Object with dynamic selection highlight
   const borderLine = useMemo(() => {
@@ -1887,12 +2197,54 @@ const ProceduralRoom: React.FC<ProceduralRoomProps> = ({
           roughness={0.4}
           metalness={0.1}
           transparent
-          opacity={isSelected ? 0.95 : hovered ? 0.88 : 0.78}
+          opacity={isSelected ? 0.95 : hovered ? 0.88 : hasFloorSlab ? 0.92 : 0.78}
           emissive={isSelected ? roomColor : '#000000'}
           emissiveIntensity={isSelected ? 0.25 : 0}
           side={THREE.DoubleSide}
         />
       </mesh>
+
+      {/* 1b. STRUCTURAL CONCRETE SLAB FOR UPPER FLOORS */}
+      {slabGeometry && (
+        <mesh
+          geometry={slabGeometry}
+          rotation={[-Math.PI / 2, 0, 0]}
+          position={[0, -0.14, 0]}
+          castShadow
+          receiveShadow
+        >
+          <meshStandardMaterial color="#CBD5E1" roughness={0.85} metalness={0.05} />
+        </mesh>
+      )}
+
+      {/* 1c. STAIRWELL OPENING RIM & SAFETY CURB ON UPPER FLOOR */}
+      {stairHolePolys.map((hole, hIdx) => (
+        <group key={`stair-rim-${hIdx}`}>
+          {hole.map((pt, pIdx) => {
+            const next = hole[(pIdx + 1) % hole.length];
+            const wx1 = pt.x, wz1 = -pt.y;
+            const wx2 = next.x, wz2 = -next.y;
+            const dx = wx2 - wx1;
+            const dz = wz2 - wz1;
+            const segLen = Math.hypot(dx, dz);
+            if (segLen < 0.05) return null;
+            const midX = (wx1 + wx2) / 2;
+            const midZ = (wz1 + wz2) / 2;
+            const angle = -Math.atan2(dz, dx);
+            return (
+              <mesh
+                key={`rim-edge-${pIdx}`}
+                position={[midX, -0.06, midZ]}
+                rotation={[0, angle, 0]}
+                castShadow
+              >
+                <boxGeometry args={[segLen, 0.16, 0.05]} />
+                <meshStandardMaterial color="#475569" roughness={0.4} metalness={0.3} />
+              </mesh>
+            );
+          })}
+        </group>
+      ))}
 
       {/* 2. FLOOR BORDER OUTLINE */}
       <primitive object={borderLine} />
@@ -1965,14 +2317,22 @@ const ProceduralRoom: React.FC<ProceduralRoomProps> = ({
 // MAIN PROCEDURAL DOLLHOUSE SCENE CONTENT
 // ============================================================================
 
-interface SceneContainerProps {
-  floorPlan?: FloorPlan | null;
-  rooms: (DashboardRoom | Room)[];
-  devices: IoTDevice[];
-  furniture: FloorPlanObject[];
+interface FloorLayerRenderItem extends FloorLayerData {
+  elevationY: number;
+  effectiveWallMode: WallMode;
+  hasFloorSlab: boolean;
+  lowerFloorStairs?: FloorPlanObject[];
+}
+
+interface FloorLayerGroupProps {
+  layer: FloorLayerRenderItem;
+  to3DX: (x: number) => number;
+  to3DZ: (y: number) => number;
+  viewBoxW: number;
+  viewBoxH: number;
+  ppm: number;
   selectedDeviceId?: string | null;
   selectedRoomId?: string | null;
-  wallMode: WallMode;
   showLabels: boolean;
   enableDynamicLights: boolean;
   showDevicePins: boolean;
@@ -1980,35 +2340,37 @@ interface SceneContainerProps {
   onSelectRoom?: (roomId: string | null) => void;
 }
 
-const SceneContainer: React.FC<SceneContainerProps> = ({
-  floorPlan,
-  rooms,
-  devices,
-  furniture,
+const FloorLayerGroup: React.FC<FloorLayerGroupProps> = ({
+  layer,
+  to3DX,
+  to3DZ,
+  viewBoxW,
+  viewBoxH,
+  ppm,
   selectedDeviceId,
   selectedRoomId,
-  wallMode,
   showLabels,
   enableDynamicLights,
   showDevicePins,
   onSelectDevice,
   onSelectRoom,
 }) => {
-  const viewBoxW = floorPlan?.viewBoxWidth || 1600;
-  const viewBoxH = floorPlan?.viewBoxHeight || 1000;
-  const ppm = floorPlan?.pixelsPerMeter && floorPlan.pixelsPerMeter > 10 ? floorPlan.pixelsPerMeter : 50;
+  const groupRef = useRef<THREE.Group>(null);
+  const currentElevRef = useRef<number>(layer.elevationY);
 
-  const cx = viewBoxW / 2;
-  const cy = viewBoxH / 2;
+  useFrame((_, delta) => {
+    if (!groupRef.current) return;
+    currentElevRef.current = THREE.MathUtils.damp(
+      currentElevRef.current,
+      layer.elevationY,
+      7,
+      delta
+    );
+    groupRef.current.position.y = currentElevRef.current;
+  });
 
-  const to3DX = (x: number) => (x - cx) / ppm;
-  const to3DZ = (y: number) => (y - cy) / ppm;
-
-  const activeWallHeight = wallMode === 'cutaway' ? 1.2 : 3.0;
-
-  // Ground plane dimension based on floor plan extents
-  const groundW = (viewBoxW / ppm) * 1.4;
-  const groundH = (viewBoxH / ppm) * 1.4;
+  const furniture = layer.furniture !== undefined ? layer.furniture : (layer.floorPlan?.objects || []);
+  const activeWallHeight = layer.effectiveWallMode === 'cutaway' ? 1.2 : 3.0;
 
   const doorsAndWindows = useMemo(() => {
     return furniture.filter(
@@ -2023,45 +2385,44 @@ const SceneContainer: React.FC<SceneContainerProps> = ({
   }, [furniture]);
 
   return (
-    <group>
-      {/* 1. Base Ground Platform with Subtle Grid (Click outside deselects room & device) */}
-      <mesh
-        position={[0, -0.01, 0]}
-        rotation={[-Math.PI / 2, 0, 0]}
-        receiveShadow
-        onClick={(e) => {
-          e.stopPropagation();
-          onSelectRoom?.(null);
-        }}
-      >
-        <planeGeometry args={[groundW, groundH]} />
-        <meshStandardMaterial color="#E2E8F0" roughness={0.9} metalness={0.05} />
-      </mesh>
-      <gridHelper args={[Math.max(groundW, groundH), 30, '#94A3B8', '#CBD5E1']} position={[0, 0, 0]} />
-
-      {/* Architectural Openings List (Doors & Windows) */}
-      {(() => null)()}
-      {rooms.map((rm) => (
+    <group ref={groupRef} position={[0, layer.elevationY, 0]}>
+      {/* Rooms & Walls */}
+      {layer.rooms.map((rm) => (
         <ProceduralRoom
           key={rm.id}
           room={rm}
           to3DX={to3DX}
           to3DZ={to3DZ}
-          wallMode={wallMode}
+          wallMode={layer.effectiveWallMode}
           showLabels={showLabels}
           isSelected={selectedRoomId === rm.id}
           onSelect={(id) => onSelectRoom?.(id)}
           openings={doorsAndWindows}
           scale={ppm}
+          hasFloorSlab={layer.hasFloorSlab}
+          stairOpenings={layer.lowerFloorStairs || []}
         />
       ))}
 
-      {/* 3. Furniture Objects & Architectural Openings (Doors / Windows) */}
+      {/* Furniture Objects & Architectural Openings (Doors / Windows / Stairs) */}
       {furniture.map((obj) => {
         const c = (obj.category || '').toUpperCase();
         const n = (obj.name || '').toLowerCase();
         const isDoor = c === 'DOOR' || n.includes('pintu') || n.includes('door');
         const isWindow = c === 'WINDOW' || n.includes('jendela') || n.includes('window');
+        const isStair = c === 'STAIRS' || n.includes('tangga') || n.includes('stair');
+
+        if (isStair) {
+          return (
+            <StaircaseMesh
+              key={obj.id}
+              object={obj}
+              to3DX={to3DX}
+              to3DZ={to3DZ}
+              scale={ppm}
+            />
+          );
+        }
 
         if (isDoor) {
           return (
@@ -2071,7 +2432,7 @@ const SceneContainer: React.FC<SceneContainerProps> = ({
               to3DX={to3DX}
               to3DZ={to3DZ}
               scale={ppm}
-              devices={devices}
+              devices={layer.devices}
               viewBoxWidth={viewBoxW}
               viewBoxHeight={viewBoxH}
             />
@@ -2101,8 +2462,8 @@ const SceneContainer: React.FC<SceneContainerProps> = ({
         );
       })}
 
-      {/* 4. IoT Devices with Real Dynamic Lighting & 3D Spatial Pins */}
-      {devices.map((dev) => (
+      {/* IoT Devices with Real Dynamic Lighting & 3D Spatial Pins */}
+      {layer.devices.map((dev) => (
         <DeviceMesh
           key={dev.id}
           device={dev}
@@ -2122,6 +2483,83 @@ const SceneContainer: React.FC<SceneContainerProps> = ({
   );
 };
 
+interface SceneContainerProps {
+  layers: FloorLayerRenderItem[];
+  masterFloorPlan?: FloorPlan | null;
+  selectedDeviceId?: string | null;
+  selectedRoomId?: string | null;
+  showLabels: boolean;
+  enableDynamicLights: boolean;
+  showDevicePins: boolean;
+  onSelectDevice?: (dev: IoTDevice) => void;
+  onSelectRoom?: (roomId: string | null) => void;
+}
+
+const SceneContainer: React.FC<SceneContainerProps> = ({
+  layers,
+  masterFloorPlan,
+  selectedDeviceId,
+  selectedRoomId,
+  showLabels,
+  enableDynamicLights,
+  showDevicePins,
+  onSelectDevice,
+  onSelectRoom,
+}) => {
+  const viewBoxW = masterFloorPlan?.viewBoxWidth || 1600;
+  const viewBoxH = masterFloorPlan?.viewBoxHeight || 1000;
+  const ppm = masterFloorPlan?.pixelsPerMeter && masterFloorPlan.pixelsPerMeter > 10 ? masterFloorPlan.pixelsPerMeter : 50;
+
+  const cx = viewBoxW / 2;
+  const cy = viewBoxH / 2;
+
+  const to3DX = (x: number) => (x - cx) / ppm;
+  const to3DZ = (y: number) => (y - cy) / ppm;
+
+  // Ground plane dimension based on floor plan extents
+  const groundW = (viewBoxW / ppm) * 1.4;
+  const groundH = (viewBoxH / ppm) * 1.4;
+
+  return (
+    <group>
+      {/* 1. Base Ground Platform with Subtle Grid (Click outside deselects room & device) */}
+      <mesh
+        position={[0, -0.01, 0]}
+        rotation={[-Math.PI / 2, 0, 0]}
+        receiveShadow
+        onClick={(e) => {
+          e.stopPropagation();
+          onSelectRoom?.(null);
+        }}
+      >
+        <planeGeometry args={[groundW, groundH]} />
+        <meshStandardMaterial color="#E2E8F0" roughness={0.9} metalness={0.05} />
+      </mesh>
+      <gridHelper args={[Math.max(groundW, groundH), 30, '#94A3B8', '#CBD5E1']} position={[0, 0, 0]} />
+
+      {/* 2. Stacked Floor Layers */}
+      {layers.map((layer) => (
+        <FloorLayerGroup
+          key={layer.floor.id}
+          layer={layer}
+          to3DX={to3DX}
+          to3DZ={to3DZ}
+          viewBoxW={viewBoxW}
+          viewBoxH={viewBoxH}
+          ppm={ppm}
+          selectedDeviceId={selectedDeviceId}
+          selectedRoomId={selectedRoomId}
+          showLabels={showLabels}
+          enableDynamicLights={enableDynamicLights}
+          showDevicePins={showDevicePins}
+          onSelectDevice={onSelectDevice}
+          onSelectRoom={onSelectRoom}
+        />
+      ))}
+    </group>
+  );
+};
+
 
 
 
@@ -2134,6 +2572,7 @@ export const ProceduralDollhouseViewer: React.FC<ProceduralDollhouseViewerProps>
   rooms = [],
   devices = [],
   furniture: propsFurniture,
+  floorLayers,
   selectedDeviceId,
   selectedRoomId,
   onSelectDevice,
@@ -2158,7 +2597,99 @@ export const ProceduralDollhouseViewer: React.FC<ProceduralDollhouseViewerProps>
   const [enableDynamicLights, setEnableDynamicLights] = useState<boolean>(true);
   const [showDevicePins, setShowDevicePins] = useState<boolean>(propsShowPins !== undefined ? propsShowPins : true);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const [isExplodedView, setIsExplodedView] = useState<boolean>(false);
   const [focusedDeviceId, setFocusedDeviceId] = useState<string | null>(selectedDeviceId || null);
+
+  // Multi-floor visibility state (all floors visible by default when floorLayers is provided)
+  const sortedFloorLayers = useMemo(() => {
+    if (floorLayers && floorLayers.length > 0) {
+      return [...floorLayers].sort((a, b) => a.floor.levelNumber - b.floor.levelNumber);
+    }
+    return [
+      {
+        floor: { id: activeFloorId || 'default-floor', name: 'Lantai 1', levelNumber: 1 },
+        floorPlan,
+        rooms,
+        devices,
+        furniture: propsFurniture,
+      },
+    ];
+  }, [floorLayers, activeFloorId, floorPlan, rooms, devices, propsFurniture]);
+
+  const [visibleFloorIds, setVisibleFloorIds] = useState<string[]>(() =>
+    sortedFloorLayers.map((l) => l.floor.id)
+  );
+
+  // Sync visibleFloorIds when floor list changes (e.g., switching house or loading floors)
+  const floorIdsSignature = sortedFloorLayers.map((l) => l.floor.id).join(',');
+  useEffect(() => {
+    setVisibleFloorIds((prev) => {
+      const valid = prev.filter((id) => sortedFloorLayers.some((l) => l.floor.id === id));
+      if (valid.length === 0) {
+        return sortedFloorLayers.map((l) => l.floor.id);
+      }
+      // Automatically show newly added floors
+      const newlyAdded = sortedFloorLayers
+        .map((l) => l.floor.id)
+        .filter((id) => !prev.includes(id));
+      return newlyAdded.length > 0 ? [...valid, ...newlyAdded] : valid;
+    });
+  }, [floorIdsSignature]);
+
+  const toggleFloorVisibility = (floorId: string) => {
+    setVisibleFloorIds((prev) => {
+      if (prev.includes(floorId)) {
+        // Keep at least 1 floor visible so the 3D scene isn't blank
+        if (prev.length <= 1) return prev;
+        return prev.filter((id) => id !== floorId);
+      }
+      return [...prev, floorId];
+    });
+  };
+
+  const showAllFloors = () => {
+    setVisibleFloorIds(sortedFloorLayers.map((l) => l.floor.id));
+  };
+
+  // Build renderable stacked layers with vertical elevation & auto-full support walls
+  const renderLayers: FloorLayerRenderItem[] = useMemo(() => {
+    const activeSet = new Set(visibleFloorIds);
+    const activeLayers = sortedFloorLayers.filter((l) => activeSet.has(l.floor.id));
+    const listToRender = activeLayers.length > 0 ? activeLayers : [sortedFloorLayers[0]];
+    const minLevel = sortedFloorLayers[0]?.floor.levelNumber ?? 1;
+    const STORY_HEIGHT = isExplodedView ? 5.2 : 3.0;
+
+    return listToRender.map((layer) => {
+      const levelIdx = Math.max(0, layer.floor.levelNumber - minLevel);
+      const hasUpperVisibleFloor = listToRender.some(
+        (other) => other.floor.levelNumber > layer.floor.levelNumber
+      );
+
+      // Find stairs on the floor immediately below this one to cut stairwell openings in this floor's slab
+      const lowerFloor = sortedFloorLayers.find(
+        (other) => other.floor.levelNumber === layer.floor.levelNumber - 1
+      );
+      const lowerFloorObjects = lowerFloor
+        ? lowerFloor.furniture !== undefined
+          ? lowerFloor.furniture
+          : lowerFloor.floorPlan?.objects || []
+        : [];
+      const lowerFloorStairs = lowerFloorObjects.filter((o) => {
+        const c = (o.category || '').toUpperCase();
+        const n = (o.name || '').toLowerCase();
+        return c === 'STAIRS' || n.includes('tangga') || n.includes('stair');
+      });
+
+      return {
+        ...layer,
+        elevationY: levelIdx * STORY_HEIGHT,
+        // Lower floors automatically use full 3m walls when stacked normally, or follow wallMode when exploded!
+        effectiveWallMode: hasUpperVisibleFloor && !isExplodedView ? 'full' : wallMode,
+        hasFloorSlab: levelIdx > 0,
+        lowerFloorStairs,
+      };
+    });
+  }, [sortedFloorLayers, visibleFloorIds, wallMode, isExplodedView]);
 
   // Keep focusedDeviceId in sync with selectedDeviceId prop if changed from outside
   useEffect(() => {
@@ -2170,10 +2701,11 @@ export const ProceduralDollhouseViewer: React.FC<ProceduralDollhouseViewerProps>
     }
   }, [selectedDeviceId]);
 
-  // Compute Scene Bounding Box Metrics for Camera Rig
-  const viewBoxW = floorPlan?.viewBoxWidth || 1600;
-  const viewBoxH = floorPlan?.viewBoxHeight || 1000;
-  const ppm = floorPlan?.pixelsPerMeter && floorPlan.pixelsPerMeter > 10 ? floorPlan.pixelsPerMeter : 50;
+  // Master Reference FloorPlan (lowest floor) for consistent X/Z alignment across all stories
+  const masterFloorPlan = sortedFloorLayers[0]?.floorPlan || floorPlan;
+  const viewBoxW = masterFloorPlan?.viewBoxWidth || 1600;
+  const viewBoxH = masterFloorPlan?.viewBoxHeight || 1000;
+  const ppm = masterFloorPlan?.pixelsPerMeter && masterFloorPlan.pixelsPerMeter > 10 ? masterFloorPlan.pixelsPerMeter : 50;
   const maxWorldDim = Math.max(viewBoxW, viewBoxH) / ppm;
 
   const cx = viewBoxW / 2;
@@ -2181,14 +2713,21 @@ export const ProceduralDollhouseViewer: React.FC<ProceduralDollhouseViewerProps>
   const to3DX = (x: number) => (x - cx) / ppm;
   const to3DZ = (y: number) => (y - cy) / ppm;
 
-  // Compute 3D Coordinates of Focused Device for Smooth Camera Zoom-in
+  const allRooms = useMemo(() => sortedFloorLayers.flatMap((l) => l.rooms), [sortedFloorLayers]);
+  const allDevices = useMemo(() => sortedFloorLayers.flatMap((l) => l.devices), [sortedFloorLayers]);
+
+  // Compute 3D Coordinates of Focused Device for Smooth Camera Zoom-in (including floor elevationY)
   const focusedDevice = useMemo(() => {
     if (!focusedDeviceId) return null;
-    return devices.find((d) => d.id === focusedDeviceId) || null;
-  }, [devices, focusedDeviceId]);
+    return allDevices.find((d) => d.id === focusedDeviceId) || null;
+  }, [allDevices, focusedDeviceId]);
 
   const focusedDevicePos = useMemo(() => {
     if (!focusedDevice) return null;
+    const deviceLayer = renderLayers.find((l) => l.devices.some((d) => d.id === focusedDevice.id));
+    const floorElevationY = deviceLayer?.elevationY || 0;
+    const layerWallMode = deviceLayer?.effectiveWallMode || wallMode;
+
     const px = focusedDevice.x ?? (focusedDevice.normalizedX !== undefined ? focusedDevice.normalizedX * viewBoxW : viewBoxW / 2);
     const py = focusedDevice.y ?? (focusedDevice.normalizedY !== undefined ? focusedDevice.normalizedY * viewBoxH : viewBoxH / 2);
     const posX = to3DX(px);
@@ -2201,8 +2740,8 @@ export const ProceduralDollhouseViewer: React.FC<ProceduralDollhouseViewerProps>
     const isCamera = t.includes('CAMERA') || t.includes('CCTV');
 
     const catItem = focusedDevice.catalogItem;
-    const activeWallH = wallMode === 'cutaway' ? 1.2 : 3.0;
-    const posY = catItem?.defaultElevation !== undefined
+    const activeWallH = layerWallMode === 'cutaway' ? 1.2 : 3.0;
+    const localY = catItem?.defaultElevation !== undefined
       ? Math.min(catItem.defaultElevation, activeWallH - 0.05)
       : isLight
       ? activeWallH - 0.05
@@ -2214,13 +2753,13 @@ export const ProceduralDollhouseViewer: React.FC<ProceduralDollhouseViewerProps>
       ? activeWallH - 0.15
       : Math.min(1.1, activeWallH * 0.75);
 
-    return { x: posX, y: posY, z: posZ };
-  }, [focusedDevice, viewBoxW, viewBoxH, ppm, wallMode]);
+    return { x: posX, y: floorElevationY + localY, z: posZ };
+  }, [focusedDevice, renderLayers, viewBoxW, viewBoxH, ppm, wallMode]);
 
   const focusedDeviceRoom = useMemo(() => {
     if (!focusedDevice?.roomId) return null;
-    return rooms.find((r) => r.id === focusedDevice.roomId) || null;
-  }, [rooms, focusedDevice]);
+    return allRooms.find((r) => r.id === focusedDevice.roomId) || null;
+  }, [allRooms, focusedDevice]);
 
   const focusedDeviceMeta = useMemo(() => {
     if (!focusedDevice) return null;
@@ -2282,15 +2821,10 @@ export const ProceduralDollhouseViewer: React.FC<ProceduralDollhouseViewerProps>
     handleSelectPreset('RESET');
   };
 
-  // Combine furniture from floor plan objects or direct prop
-  const combinedFurniture = useMemo(() => {
-    return propsFurniture !== undefined ? propsFurniture : (floorPlan?.objects || []);
-  }, [propsFurniture, floorPlan?.objects]);
-
   const selectedRoom = useMemo(() => {
     if (!selectedRoomId) return null;
-    return rooms.find((r) => r.id === selectedRoomId) || null;
-  }, [rooms, selectedRoomId]);
+    return allRooms.find((r) => r.id === selectedRoomId) || null;
+  }, [allRooms, selectedRoomId]);
 
   const handleToggleFullscreen = () => {
     if (!containerRef.current) return;
@@ -2336,13 +2870,10 @@ export const ProceduralDollhouseViewer: React.FC<ProceduralDollhouseViewerProps>
         {/* 3D Model Scene */}
         <Suspense fallback={null}>
           <SceneContainer
-            floorPlan={floorPlan}
-            rooms={rooms}
-            devices={devices}
-            furniture={combinedFurniture}
+            layers={renderLayers}
+            masterFloorPlan={masterFloorPlan}
             selectedDeviceId={focusedDeviceId}
             selectedRoomId={selectedRoomId}
-            wallMode={wallMode}
             showLabels={showLabels}
             enableDynamicLights={enableDynamicLights}
             showDevicePins={showDevicePins}
@@ -2600,28 +3131,83 @@ export const ProceduralDollhouseViewer: React.FC<ProceduralDollhouseViewerProps>
 
       {/* BOTTOM CENTER FLOATING HUD TOOLBAR */}
       <div className="absolute bottom-5 left-1/2 -translate-x-1/2 z-20 flex flex-wrap items-center gap-1.5 p-1.5 rounded-2xl bg-white/90 backdrop-blur-xl border border-white/80 shadow-2xl">
-        {/* Optional Multi-floor switcher */}
-        {floors && floors.length > 1 && (
+        {/* Multi-Floor Stacked Visibility Toggles (when floorLayers > 1) or Legacy Switcher */}
+        {floorLayers && floorLayers.length > 1 ? (
           <>
-            <div className="flex items-center bg-slate-100/90 rounded-xl p-0.5">
-              {floors.map((fl) => (
+            <div className="flex items-center gap-1 bg-slate-100/90 rounded-xl p-0.5">
+              <span className="pl-2 pr-1 text-[10px] font-extrabold text-slate-400 uppercase tracking-wider flex items-center gap-1">
+                <Layers className="w-3 h-3 text-purple-500" />
+              </span>
+              {sortedFloorLayers.map((layer) => {
+                const isVisible = visibleFloorIds.includes(layer.floor.id);
+                return (
+                  <button
+                    key={layer.floor.id}
+                    type="button"
+                    onClick={() => toggleFloorVisibility(layer.floor.id)}
+                    className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                      isVisible
+                        ? 'bg-purple-600 text-white shadow-xs'
+                        : 'text-slate-500 hover:text-slate-800 hover:bg-slate-200/70'
+                    }`}
+                    title={isVisible ? `Sembunyikan ${layer.floor.name}` : `Tampilkan ${layer.floor.name}`}
+                  >
+                    {isVisible ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5 opacity-60" />}
+                    <span>{layer.floor.name}</span>
+                  </button>
+                );
+              })}
+              {visibleFloorIds.length < sortedFloorLayers.length && (
                 <button
-                  key={fl.id}
                   type="button"
-                  onClick={() => onSelectFloor?.(fl.id)}
-                  className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                    activeFloorId === fl.id
-                      ? 'bg-purple-600 text-white shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                  title={`Pindah ke ${fl.name}`}
+                  onClick={showAllFloors}
+                  className="px-2 py-1.5 rounded-lg text-[11px] font-bold text-purple-700 hover:bg-purple-100 transition-all cursor-pointer"
+                  title="Tampilkan seluruh lantai"
                 >
-                  {fl.name}
+                  Semua
                 </button>
-              ))}
+              )}
+              {visibleFloorIds.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => setIsExplodedView((v) => !v)}
+                  className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ml-0.5 ${
+                    isExplodedView
+                      ? 'bg-amber-500 text-slate-950 shadow-xs'
+                      : 'bg-white/80 text-slate-600 hover:text-slate-900 border border-slate-200/70'
+                  }`}
+                  title="Renggangkan jarak vertikal antar lantai (Exploded View) untuk melihat isi semua lantai sekaligus"
+                >
+                  <Maximize2 className="w-3.5 h-3.5" />
+                  <span>Exploded</span>
+                </button>
+              )}
             </div>
             <div className="w-[1px] h-5 bg-slate-200 mx-0.5" />
           </>
+        ) : (
+          floors && floors.length > 1 && (
+            <>
+              <div className="flex items-center bg-slate-100/90 rounded-xl p-0.5">
+                {floors.map((fl) => (
+                  <button
+                    key={fl.id}
+                    type="button"
+                    onClick={() => onSelectFloor?.(fl.id)}
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                      activeFloorId === fl.id
+                        ? 'bg-purple-600 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                    title={`Pindah ke ${fl.name}`}
+                  >
+                    {fl.name}
+                  </button>
+                ))}
+              </div>
+              <div className="w-[1px] h-5 bg-slate-200 mx-0.5" />
+            </>
+          )
         )}
 
         {/* Camera Preset Group */}

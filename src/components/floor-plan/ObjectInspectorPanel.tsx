@@ -44,6 +44,9 @@ interface ObjectInspectorPanelProps {
   onDeleteBackground: () => void;
   onStartCalibration?: () => void;
   onClose?: () => void;
+  referenceFloorName?: string | null;
+  canSyncFromReference?: boolean;
+  onSyncFromReference?: () => void;
 }
 
 export const ObjectInspectorPanel: React.FC<ObjectInspectorPanelProps> = ({
@@ -64,6 +67,9 @@ export const ObjectInspectorPanel: React.FC<ObjectInspectorPanelProps> = ({
   onDeleteBackground,
   onStartCalibration,
   onClose,
+  referenceFloorName,
+  canSyncFromReference = false,
+  onSyncFromReference,
 }) => {
   const [lockAspectRatio, setLockAspectRatio] = useState<boolean>(true);
   const [aspectRatio, setAspectRatio] = useState<number>(1);
@@ -461,6 +467,22 @@ export const ObjectInspectorPanel: React.FC<ObjectInspectorPanelProps> = ({
                   {Math.round(floorPlan?.viewBoxHeight || 1000)} px
                 </span>
               </div>
+              {canSyncFromReference && onSyncFromReference && (
+                <div className="pt-2 border-t border-slate-200/70">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    pill
+                    onClick={onSyncFromReference}
+                    className="w-full text-[11px] font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 flex items-center justify-center gap-1.5 cursor-pointer"
+                    title={`Salin ukuran kanvas & kalibrasi skala dari ${referenceFloorName || 'Lantai 1'}`}
+                  >
+                    <Ruler className="w-3.5 h-3.5 text-indigo-600" />
+                    <span>Samakan Skala & Kanvas ({referenceFloorName || 'Lantai 1'})</span>
+                  </Button>
+                </div>
+              )}
             </div>
 
             {/* Background Image Controls */}

@@ -138,6 +138,9 @@ interface FloorPlanCanvasProps {
   canvasTheme?: 'light' | 'dark';
   categoryFilter?: string;
   onClearCategoryFilter?: () => void;
+  ghostRooms?: Room[];
+  showGhostOverlay?: boolean;
+  ghostFloorName?: string;
 }
 
 type DragMode =
@@ -205,6 +208,9 @@ export const FloorPlanCanvas: React.FC<FloorPlanCanvasProps> = ({
   canvasTheme = 'light',
   categoryFilter = 'Overview',
   onClearCategoryFilter,
+  ghostRooms = [],
+  showGhostOverlay = false,
+  ghostFloorName = 'Lantai 1',
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
@@ -302,7 +308,7 @@ export const FloorPlanCanvas: React.FC<FloorPlanCanvasProps> = ({
   const [hoveredDeviceId, setHoveredDeviceId] = useState<string | null>(null);
   const [editingVertices, setEditingVertices] = useState<PolygonPoint[] | null>(null);
 
-  // Collect all corners of existing rooms for Magnetic CAD Snapping
+  // Collect all corners of existing rooms (plus ghost reference floor corners if enabled) for Magnetic CAD Snapping
   const allRoomCorners = useMemo(() => {
     const pts: PolygonPoint[] = [];
     rooms.forEach((r) => {
@@ -314,8 +320,19 @@ export const FloorPlanCanvas: React.FC<FloorPlanCanvasProps> = ({
         });
       }
     });
+    if (showGhostOverlay && ghostRooms.length > 0) {
+      ghostRooms.forEach((r) => {
+        if (r.polygonCoordinates && Array.isArray(r.polygonCoordinates)) {
+          r.polygonCoordinates.forEach((p) => {
+            if (p && typeof p.x === 'number' && typeof p.y === 'number') {
+              pts.push(p);
+            }
+          });
+        }
+      });
+    }
     return pts;
-  }, [rooms]);
+  }, [rooms, showGhostOverlay, ghostRooms]);
 
   const getSnappedPoint = useCallback(
     (rawPoint: PolygonPoint, radius = 20): { pt: PolygonPoint; isSnapped: boolean } => {
@@ -1704,6 +1721,52 @@ export const FloorPlanCanvas: React.FC<FloorPlanCanvasProps> = ({
             </g>
           );
         })()}
+
+        {/* 2b. Ghost Reference Overlay from Lower Floor (for Multi-Floor Alignment) */}
+        {showGhostOverlay && ghostRooms.length > 0 && (
+          <g id="ghost-reference-layer" pointerEvents="none">
+            {ghostRooms
+              .filter((r) => r.isActive && r.polygonCoordinates && r.polygonCoordinates.length >= 3)
+              .map((room) => {
+                const pts = room.polygonCoordinates!;
+                const ptsStr = formatPolygonPoints(pts);
+                const centroid = getPolygonCentroid(pts);
+                return (
+                  <g key={`ghost-${room.id}`}>
+                    <polygon
+                      points={ptsStr}
+                      fill="rgba(99, 102, 241, 0.04)"
+                      stroke="#6366F1"
+                      strokeOpacity="0.45"
+                      strokeWidth="1.8"
+                      strokeDasharray="8 5"
+                    />
+                    {pts.map((pt, i) => (
+                      <circle
+                        key={`ghost-pt-${room.id}-${i}`}
+                        cx={pt.x}
+                        cy={pt.y}
+                        r="3.2"
+                        fill="#6366F1"
+                        opacity="0.45"
+                      />
+                    ))}
+                    <text
+                      x={centroid.x}
+                      y={centroid.y}
+                      textAnchor="middle"
+                      fill="#4F46E5"
+                      opacity="0.48"
+                      fontSize="10"
+                      fontWeight="700"
+                    >
+                      [{ghostFloorName}] {room.name}
+                    </text>
+                  </g>
+                );
+              })}
+          </g>
+        )}
 
         {/* 3. Room Polygons Layer (Hidden by default to prevent user distraction) */}
         {showRoomPolygons && (

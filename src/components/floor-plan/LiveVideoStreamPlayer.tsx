@@ -33,8 +33,11 @@ export const LiveVideoStreamPlayer: React.FC<LiveVideoStreamPlayerProps> = ({
   onControlDevice,
 }) => {
   const cfg = (device.configuration as Record<string, any>) || {};
+  const pCfg = (device.providerConfig as Record<string, any>) || {};
 
-  // Stream properties from database configuration
+  // Stream properties from database configuration / providerConfig
+  const streamUrl: string = (pCfg.streamUrl || cfg.streamUrl || '').trim();
+  const streamFormat: string = (pCfg.streamFormat || cfg.streamFormat || 'AUTO').toUpperCase();
   const resolution = cfg.resolution || '2K QHD (2560x1440)';
   const fps = cfg.fps || 30;
   const bitrateKbps = cfg.bitrateKbps || 2450;
@@ -43,6 +46,23 @@ export const LiveVideoStreamPlayer: React.FC<LiveVideoStreamPlayerProps> = ({
   const cameraPreset = cfg.cameraPreset || 'TERAS_FRONT';
   const ptzCapable = Boolean(cfg.ptzCapable || device.type === 'INDOOR_CAMERA');
   const hasTwoWayAudio = Boolean(cfg.twoWayAudio || device.type === 'VIDEO_DOORBELL');
+
+  // Detect effective stream mode
+  const resolvedStreamMode = (() => {
+    if (!streamUrl) return 'SIMULATOR';
+    if (streamUrl === 'webcam://local' || streamFormat === 'WEBCAM') return 'WEBCAM';
+    if (streamFormat === 'IFRAME') return 'IFRAME';
+    if (streamFormat === 'MJPEG') return 'MJPEG';
+    if (streamFormat === 'VIDEO') return 'VIDEO';
+    const lower = streamUrl.toLowerCase();
+    if (lower.includes('.mjpg') || lower.includes('.mjpeg') || lower.includes('camera_proxy_stream') || lower.endsWith('/video')) {
+      return 'MJPEG';
+    }
+    if (lower.includes('stream.html') || lower.includes('webrtc')) {
+      return 'IFRAME';
+    }
+    return 'VIDEO';
+  })();
 
   // Interactive UI State
   const [isNightVision, setIsNightVision] = useState<boolean>(Boolean(cfg.nightVision));
@@ -53,8 +73,10 @@ export const LiveVideoStreamPlayer: React.FC<LiveVideoStreamPlayerProps> = ({
   const [currentTimeStr, setCurrentTimeStr] = useState<string>('');
   const [snapshotFlash, setSnapshotFlash] = useState<boolean>(false);
   const [showAiBox, setShowAiBox] = useState<boolean>(true);
+  const [streamError, setStreamError] = useState<string | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   const animFrameRef = useRef<number | null>(null);
 
   // Live ticking clock overlay
@@ -75,8 +97,49 @@ export const LiveVideoStreamPlayer: React.FC<LiveVideoStreamPlayerProps> = ({
     return () => clearInterval(interval);
   }, []);
 
-  // Canvas Procedural Rendering for CCTV Simulation
+  // Attach local laptop webcam stream when resolvedStreamMode === 'WEBCAM'
   useEffect(() => {
+    setStreamError(null);
+    if (resolvedStreamMode !== 'WEBCAM') return;
+
+    let mediaStream: MediaStream | null = null;
+    let cancelled = false;
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setStreamError('Browser tidak mendukung akses Webcam (getUserMedia).');
+      return;
+    }
+
+    navigator.mediaDevices
+      .getUserMedia({ video: true, audio: false })
+      .then((stream) => {
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        mediaStream = stream;
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          videoRef.current.play().catch(() => {});
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setStreamError(`Gagal mengakses Webcam: ${err?.message || 'Izin kamera ditolak'}`);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      if (mediaStream) {
+        mediaStream.getTracks().forEach((t) => t.stop());
+      }
+    };
+  }, [resolvedStreamMode, streamUrl]);
+
+  // Canvas Procedural Rendering for CCTV Simulation (only when in SIMULATOR mode)
+  useEffect(() => {
+    if (resolvedStreamMode !== 'SIMULATOR') return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -215,7 +278,7 @@ export const LiveVideoStreamPlayer: React.FC<LiveVideoStreamPlayerProps> = ({
         cancelAnimationFrame(animFrameRef.current);
       }
     };
-  }, [isNightVision, panAngle, tiltAngle, cameraPreset, device.type, showAiBox]);
+  }, [resolvedStreamMode, isNightVision, panAngle, tiltAngle, cameraPreset, device.type, showAiBox]);
 
   const handleToggleNightVision = () => {
     const nextVal = !isNightVision;
@@ -245,15 +308,60 @@ export const LiveVideoStreamPlayer: React.FC<LiveVideoStreamPlayerProps> = ({
       {/* CCTV Screen Frame */}
       <div className="relative w-full aspect-video bg-[#0b0e17] rounded-2xl overflow-hidden border border-slate-700 shadow-2xl select-none group">
         
-        {/* Procedural CCTV Video Canvas */}
-        <canvas
-          ref={canvasRef}
-          width={640}
-          height={360}
-          className={`w-full h-full object-cover transition-opacity duration-300 ${
-            snapshotFlash ? 'opacity-30 bg-white' : 'opacity-100'
-          }`}
-        />
+        {/* Video / Stream Viewport */}
+        {resolvedStreamMode === 'WEBCAM' || resolvedStreamMode === 'VIDEO' ? (
+          <video
+            ref={videoRef}
+            src={resolvedStreamMode === 'VIDEO' ? streamUrl : undefined}
+            autoPlay
+            loop={resolvedStreamMode === 'VIDEO'}
+            muted={isMuted}
+            playsInline
+            onError={() =>
+              setStreamError('Gagal memuat stream video. Pastikan URL MP4/WebM valid dan mendukung CORS.')
+            }
+            className={`w-full h-full object-cover transition-all duration-300 ${
+              snapshotFlash ? 'opacity-30 bg-white' : 'opacity-100'
+            } ${isNightVision ? 'grayscale contrast-125 brightness-90 sepia hue-rotate-[75deg]' : ''}`}
+          />
+        ) : resolvedStreamMode === 'MJPEG' ? (
+          <img
+            src={streamUrl}
+            alt={device.name}
+            onError={() =>
+              setStreamError('Gagal memuat MJPEG stream. Pastikan URL kamera dapat diakses dari browser.')
+            }
+            className={`w-full h-full object-cover transition-all duration-300 ${
+              snapshotFlash ? 'opacity-30 bg-white' : 'opacity-100'
+            } ${isNightVision ? 'grayscale contrast-125 brightness-90 sepia hue-rotate-[75deg]' : ''}`}
+          />
+        ) : resolvedStreamMode === 'IFRAME' ? (
+          <iframe
+            src={streamUrl}
+            title={device.name}
+            allow="autoplay; camera; microphone; fullscreen"
+            className={`w-full h-full border-0 ${
+              isNightVision ? 'grayscale contrast-125 brightness-90 sepia hue-rotate-[75deg]' : ''
+            }`}
+          />
+        ) : (
+          <canvas
+            ref={canvasRef}
+            width={640}
+            height={360}
+            className={`w-full h-full object-cover transition-opacity duration-300 ${
+              snapshotFlash ? 'opacity-30 bg-white' : 'opacity-100'
+            }`}
+          />
+        )}
+
+        {streamError && (
+          <div className="absolute inset-0 bg-slate-950/90 flex flex-col items-center justify-center p-4 text-center z-10">
+            <Video className="w-8 h-8 text-red-400 mb-2" />
+            <p className="text-xs font-bold text-white mb-1">Stream Tidak Dapat Dimuat</p>
+            <p className="text-[11px] text-slate-300 max-w-xs">{streamError}</p>
+          </div>
+        )}
 
         {/* Top-Left OSD: Live Indicator & Camera Metadata */}
         <div className="absolute top-3 left-3 flex flex-col gap-1 pointer-events-none text-white drop-shadow-md">

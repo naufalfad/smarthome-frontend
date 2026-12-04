@@ -163,13 +163,23 @@ export const ClientDashboardPage: React.FC<ClientDashboardPageProps> = ({ initia
     return devices.filter((d) => isDeviceMatchingCategory(d.type, 'Other device')).length;
   }, [devices]);
 
-  // Operational status counts (100% database derived)
+  // Operational status counts (100% database derived, respecting hardware connectionStatus)
+  const isDeviceDisconnected = (d: IoTDevice) =>
+    d.status === 'OFFLINE' ||
+    d.status === 'ERROR' ||
+    d.status === 'ALERT' ||
+    (Boolean(d.providerType) &&
+      d.providerType !== 'VIRTUAL' &&
+      (d.connectionStatus === 'OFFLINE' || d.connectionStatus === 'DISCONNECTED'));
+
   const onlineDevicesCount = useMemo(() => {
-    return devices.filter((d) => d.status === 'ONLINE' || d.status === 'ON' || d.status === 'LOCKED').length;
+    return devices.filter(
+      (d) => !isDeviceDisconnected(d) && (d.status === 'ONLINE' || d.status === 'ON' || d.status === 'LOCKED')
+    ).length;
   }, [devices]);
 
   const alertOrOfflineCount = useMemo(() => {
-    return devices.filter((d) => d.status === 'OFFLINE' || d.status === 'ERROR' || d.status === 'ALERT').length;
+    return devices.filter((d) => isDeviceDisconnected(d)).length;
   }, [devices]);
 
   const normalPercent = useMemo(() => {
@@ -1399,11 +1409,19 @@ export const ClientDashboardPage: React.FC<ClientDashboardPageProps> = ({ initia
                           const status = getDeviceQuickStatusText(dev);
                           const isControl = isDeviceMatchingCategory(dev.type, 'Engine room');
                           const isOn = dev.status === 'ON' || dev.status === 'UNLOCKED';
+                          const isHwDisconnected =
+                            Boolean(dev.providerType) &&
+                            dev.providerType !== 'VIRTUAL' &&
+                            (dev.connectionStatus === 'OFFLINE' || dev.connectionStatus === 'DISCONNECTED');
 
                           return (
                             <div
                               key={dev.id}
-                              className="p-3 rounded-2xl bg-slate-50/80 hover:bg-white border border-slate-100 hover:border-[#4F6BFF]/40 transition-all flex items-center justify-between gap-2.5"
+                              className={`p-3 rounded-2xl border transition-all flex items-center justify-between gap-2.5 ${
+                                isHwDisconnected
+                                  ? 'bg-red-50/40 border-red-200/80 hover:border-red-300'
+                                  : 'bg-slate-50/80 hover:bg-white border-slate-100 hover:border-[#4F6BFF]/40'
+                              }`}
                             >
                               <div
                                 onClick={() => setSelectedDevice(dev)}
@@ -1413,9 +1431,16 @@ export const ClientDashboardPage: React.FC<ClientDashboardPageProps> = ({ initia
                                   <DeviceIconBadge type={dev.type} theme={theme} className="w-5 h-5" />
                                 </div>
                                 <div className="min-w-0">
-                                  <h4 className="text-xs font-bold text-[#181829] truncate">{dev.name}</h4>
+                                  <div className="flex items-center gap-1.5">
+                                    <h4 className="text-xs font-bold text-[#181829] truncate">{dev.name}</h4>
+                                    {isHwDisconnected && (
+                                      <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-red-100 text-red-700 shrink-0">
+                                        Terputus
+                                      </span>
+                                    )}
+                                  </div>
                                   <p className="text-[10px] text-[#71758E] truncate">
-                                    {dev.room?.name || 'Ruangan'} • {status.text}
+                                    {dev.room?.name || 'Ruangan'} • {isHwDisconnected ? 'Tidak Terkoneksi' : status.text}
                                   </p>
                                 </div>
                               </div>

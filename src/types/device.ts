@@ -235,6 +235,8 @@ export interface FloorPlanTelemetryData {
     type: string;
     status: string;
     integrationStatus: string;
+    connectionStatus?: string;
+    lastSeenAt?: string | null;
     configuration?: Record<string, any>;
     updatedAt: string;
     latestTelemetry: DeviceTelemetryPoint[];

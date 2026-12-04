@@ -294,6 +294,8 @@ export const FloorPlanWorkspacePage: React.FC = () => {
               ...dev,
               status: incoming.status,
               integrationStatus: incoming.integrationStatus,
+              connectionStatus: incoming.connectionStatus ?? dev.connectionStatus,
+              lastSeenAt: incoming.lastSeenAt ?? dev.lastSeenAt,
               configuration: incoming.configuration ?? dev.configuration,
               updatedAt: incoming.updatedAt,
             };
@@ -309,6 +311,8 @@ export const FloorPlanWorkspacePage: React.FC = () => {
             ...currentModalDev,
             status: incoming.status,
             integrationStatus: incoming.integrationStatus,
+            connectionStatus: incoming.connectionStatus ?? currentModalDev.connectionStatus,
+            lastSeenAt: incoming.lastSeenAt ?? currentModalDev.lastSeenAt,
             configuration: incoming.configuration ?? currentModalDev.configuration,
             updatedAt: incoming.updatedAt,
           };
@@ -2885,6 +2889,7 @@ export const FloorPlanWorkspacePage: React.FC = () => {
                   device={selectedDevice}
                   rooms={rooms}
                   onUpdateDevice={handleUpdateDevice}
+                  onControlDevice={handleControlDevice}
                   onDeleteDevice={handleDeleteDevice}
                   onClose={() => setSelectedDeviceId(null)}
                 />

@@ -69,12 +69,15 @@ export const DeviceControlModal: React.FC<DeviceControlModalProps> = ({
   }, [device]);
 
   const catalogItem = device.catalogItem;
-  const isPowerProxy =
-    ((device.providerConfig as Record<string, any> | undefined)?.controlMode || 'DIRECT') ===
-    'POWER_PROXY';
-  const effectiveCapabilities = isPowerProxy
-    ? capabilities.filter((c) => c.property === 'power' || !c.controllable)
-    : capabilities;
+  const pCfg = (device.providerConfig as Record<string, any> | undefined) || {};
+  const isPowerProxy = (pCfg.controlMode || 'DIRECT') === 'POWER_PROXY';
+  const supportedFeatures: string[] | undefined = Array.isArray(pCfg.supportedFeatures)
+    ? pCfg.supportedFeatures
+    : undefined;
+  const isCapUnsupported = (cap: DeviceCapability) =>
+    (isPowerProxy && cap.controllable && cap.property !== 'power') ||
+    (supportedFeatures !== undefined && !supportedFeatures.includes(cap.property));
+  const effectiveCapabilities = capabilities;
   const iconName = catalogItem?.icon || device.type;
   const IconComponent = getDeviceIconComponent(iconName);
   const itemColor = catalogItem?.color || '#8B5CF6';
@@ -225,6 +228,23 @@ export const DeviceControlModal: React.FC<DeviceControlModalProps> = ({
                   <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: theme.primaryColor }} />
                   {theme.statusText}
                 </span>
+                {device.providerType && device.providerType !== 'VIRTUAL' ? (
+                  <span
+                    className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                      device.connectionStatus === 'ONLINE' || device.connectionStatus === 'CONNECTED'
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                        : 'bg-red-50 text-red-700 border-red-200'
+                    }`}
+                  >
+                    {device.connectionStatus === 'ONLINE' || device.connectionStatus === 'CONNECTED'
+                      ? `Terhubung (${device.providerType})`
+                      : `Terputus / Belum Terkoneksi (${device.providerType})`}
+                  </span>
+                ) : (
+                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full border bg-slate-50 text-slate-500 border-slate-200">
+                    Simulator Virtual
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -239,6 +259,24 @@ export const DeviceControlModal: React.FC<DeviceControlModalProps> = ({
 
         {/* Modal Body */}
         <div className="p-5 space-y-4 max-h-[75vh] overflow-y-auto">
+          {/* Hardware Connection Warning Alert */}
+          {device.providerType &&
+            device.providerType !== 'VIRTUAL' &&
+            device.connectionStatus !== 'ONLINE' &&
+            device.connectionStatus !== 'CONNECTED' && (
+              <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <div>
+                  <span className="font-bold block">
+                    Perangkat Belum Terkoneksi ({device.connectionStatus || 'OFFLINE'})
+                  </span>
+                  <span className="text-[11px] leading-snug">
+                    Komunikasi dengan hardware <strong>{device.providerType}</strong> sedang terputus atau belum diverifikasi. Status yang tampil mungkin tidak sinkron dengan kondisi fisik alat.
+                  </span>
+                </div>
+              </div>
+            )}
+
           {/* Command Error Alert */}
           {commandError && (
             <div className="p-3 rounded-2xl bg-red-50 border border-red-200 text-xs text-red-800 flex items-start gap-2 animate-in fade-in">
@@ -386,16 +424,27 @@ export const DeviceControlModal: React.FC<DeviceControlModalProps> = ({
                 .filter((c) => c.controllable && c.type === 'number')
                 .map((cap) => {
                   const numVal = Number(config[cap.property] ?? cap.defaultValue);
+                  const unsupported = isCapUnsupported(cap);
                   return (
                     <div
                       key={cap.property}
-                      className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2"
+                      className={`p-3.5 rounded-2xl border space-y-2 ${
+                        unsupported
+                          ? 'bg-slate-100 border-slate-200 opacity-45 grayscale pointer-events-none select-none'
+                          : 'bg-slate-50 border-slate-200'
+                      }`}
                     >
                       <div className="flex items-center justify-between text-xs">
                         <span className="font-bold text-slate-800">{cap.label}</span>
-                        <span className="font-mono font-black text-purple-700 bg-purple-100/70 px-2 py-0.5 rounded-md">
-                          {numVal} {cap.unit || ''}
-                        </span>
+                        {unsupported ? (
+                          <span className="text-[10px] font-bold text-slate-500 bg-slate-200 px-2 py-0.5 rounded-md">
+                            Tidak Didukung IoT
+                          </span>
+                        ) : (
+                          <span className="font-mono font-black text-purple-700 bg-purple-100/70 px-2 py-0.5 rounded-md">
+                            {numVal} {cap.unit || ''}
+                          </span>
+                        )}
                       </div>
                       <input
                         type="range"
@@ -417,14 +466,25 @@ export const DeviceControlModal: React.FC<DeviceControlModalProps> = ({
                 .filter((c) => c.controllable && c.type === 'enum' && c.property !== 'lockState')
                 .map((cap) => {
                   const currentVal = config[cap.property] ?? cap.defaultValue;
+                  const unsupported = isCapUnsupported(cap);
                   return (
                     <div
                       key={cap.property}
-                      className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2"
+                      className={`p-3.5 rounded-2xl border space-y-2 ${
+                        unsupported
+                          ? 'bg-slate-100 border-slate-200 opacity-45 grayscale pointer-events-none select-none'
+                          : 'bg-slate-50 border-slate-200'
+                      }`}
                     >
                       <div className="flex items-center justify-between text-xs">
                         <span className="font-bold text-slate-800">{cap.label}</span>
-                        <span className="font-mono font-bold text-purple-700">{currentVal}</span>
+                        {unsupported ? (
+                          <span className="text-[10px] font-bold text-slate-500 bg-slate-200 px-2 py-0.5 rounded-md">
+                            Tidak Didukung IoT
+                          </span>
+                        ) : (
+                          <span className="font-mono font-bold text-purple-700">{currentVal}</span>
+                        )}
                       </div>
                       <div className="grid grid-cols-2 gap-1.5">
                         {cap.options?.map((opt) => (

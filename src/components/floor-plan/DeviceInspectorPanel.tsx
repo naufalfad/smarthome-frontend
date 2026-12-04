@@ -38,6 +38,7 @@ interface DeviceInspectorPanelProps {
   device: IoTDevice | null;
   rooms: Room[];
   onUpdateDevice: (id: string, updates: Partial<IoTDevice>) => Promise<void>;
+  onControlDevice?: (id: string, action: string, payload?: any) => Promise<void>;
   onDeleteDevice: (id: string) => Promise<void>;
   onClose: () => void;
 }
@@ -46,6 +47,7 @@ export const DeviceInspectorPanel: React.FC<DeviceInspectorPanelProps> = ({
   device,
   rooms,
   onUpdateDevice,
+  onControlDevice,
   onDeleteDevice,
   onClose,
 }) => {
@@ -68,6 +70,7 @@ export const DeviceInspectorPanel: React.FC<DeviceInspectorPanelProps> = ({
     latencyMs?: number;
   } | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  const [activeTab, setActiveTab] = useState<'general' | 'controls' | 'integration'>('general');
   const prevDeviceIdRef = React.useRef<string | null>(null);
 
   useEffect(() => {
@@ -146,6 +149,8 @@ export const DeviceInspectorPanel: React.FC<DeviceInspectorPanelProps> = ({
   };
 
   const handleUpdateConfigProperty = async (property: string, value: any) => {
+    const prevConfig = config;
+    const prevStatus = status;
     const updatedConfig = { ...config, [property]: value };
     setConfig(updatedConfig);
 
@@ -161,14 +166,39 @@ export const DeviceInspectorPanel: React.FC<DeviceInspectorPanelProps> = ({
 
     try {
       setIsSaving(true);
-      await deviceApi.updateDeviceConfiguration(device.id, { [property]: value }, false);
-      await onUpdateDevice(device.id, {
-        configuration: updatedConfig,
-        status: nextStatus,
-        integrationStatus: 'SIMULATED',
-      });
+      // Pure 2D/3D visual layout properties don't trigger hardware commands
+      if (property === 'labelPosition' || property === 'elevation') {
+        await onUpdateDevice(device.id, {
+          configuration: updatedConfig,
+        });
+        return;
+      }
+
+      // Route real hardware/IoT controls through standardized Command Execution (Phase 6 Provider Layer)
+      let action = 'SET_CONFIG';
+      if (property === 'power') {
+        action = 'SET_POWER';
+      } else if (property === 'lockState') {
+        action = value === 'LOCKED' ? 'LOCK' : 'UNLOCK';
+      } else if (property === 'brightness') {
+        action = 'SET_BRIGHTNESS';
+      } else if (property === 'targetTemperature') {
+        action = 'SET_TEMPERATURE';
+      }
+
+      if (onControlDevice) {
+        await onControlDevice(device.id, action, { [property]: value });
+      } else {
+        await deviceApi.controlDevice(device.id, {
+          action,
+          payload: { [property]: value },
+        });
+      }
     } catch (err: any) {
-      alert(`Gagal menyimpan konfigurasi: ${err.message || 'Format tidak valid'}`);
+      // Revert optimistic UI state if hardware command failed
+      setConfig(prevConfig);
+      setStatus(prevStatus);
+      alert(`Gagal mengirim perintah ke perangkat: ${err.message || 'Kesalahan komunikasi'}`);
     } finally {
       setIsSaving(false);
     }
@@ -220,10 +250,41 @@ export const DeviceInspectorPanel: React.FC<DeviceInspectorPanelProps> = ({
         </button>
       </div>
 
+      {/* Tab Bar */}
+      <div className="px-3 py-2 border-b border-slate-100 bg-slate-50/70">
+        <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-200/70">
+          {[
+            { id: 'general' as const, label: 'Umum & Posisi', icon: Compass },
+            { id: 'controls' as const, label: 'Kontrol', icon: Sliders },
+            { id: 'integration' as const, label: 'Integrasi IoT', icon: Server },
+          ].map((tab) => {
+            const TabIcon = tab.icon;
+            const isActive = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={`flex items-center justify-center gap-1 py-1.5 px-1.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                  isActive
+                    ? 'bg-white text-purple-700 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <TabIcon className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       {/* Body */}
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
-        {/* Visual Live Stream Preview (for Cameras & Doorbell) */}
-        {isVisualDevice && (
+        {activeTab === 'general' && (
+          <>
+            {/* Visual Live Stream Preview (for Cameras & Doorbell) */}
+            {isVisualDevice && (
           <div className="space-y-2 p-3 rounded-2xl bg-slate-950 border border-slate-800 shadow-md">
             <div className="flex items-center justify-between text-xs font-bold text-white mb-1">
               <div className="flex items-center gap-1.5">
@@ -459,9 +520,12 @@ export const DeviceInspectorPanel: React.FC<DeviceInspectorPanelProps> = ({
             ))}
           </div>
         </div>
+          </>
+        )}
 
-        {/* Phase 6 & Multi-Brand: Hardware Abstraction & Smart Plug Proxy Configuration */}
-        <div className="space-y-2.5 p-3 rounded-xl bg-purple-50/50 border border-purple-200/80">
+        {/* TAB 3: INTEGRASI IOT */}
+        {activeTab === 'integration' && (
+          <div className="space-y-2.5 p-3 rounded-xl bg-purple-50/50 border border-purple-200/80">
           <div className="flex items-center justify-between text-xs font-bold text-[#181829]">
             <div className="flex items-center gap-1.5">
               <Server className="w-3.5 h-3.5 text-purple-600" />
@@ -540,10 +604,121 @@ export const DeviceInspectorPanel: React.FC<DeviceInspectorPanelProps> = ({
               className="w-full px-2.5 py-1.5 text-xs font-semibold bg-white border border-purple-200 rounded-lg text-slate-800 focus:outline-none focus:ring-2 focus:ring-purple-400"
             >
               <option value="VIRTUAL">VIRTUAL (Simulator Bawaan)</option>
+              <option value="MQTT">MQTT Broker (Mosquitto / ESP32 / Tasmota)</option>
               <option value="HOME_ASSISTANT">Home Assistant (Tuya / Bardi / Zigbee)</option>
               <option value="HTTP_WEBHOOK">HTTP / REST Webhook (Shelly / Tasmota)</option>
             </select>
           </div>
+
+          {/* Dynamic Form: MQTT */}
+          {providerType === 'MQTT' && (
+            <div className="space-y-2 pt-1 border-t border-purple-200/60">
+              <div>
+                <label className="text-[10px] font-bold text-slate-500 block mb-0.5">
+                  MQTT Broker URL
+                </label>
+                <input
+                  type="text"
+                  placeholder="mqtt://127.0.0.1:1883"
+                  value={providerConfig.brokerUrl || ''}
+                  onChange={(e) =>
+                    setProviderConfig((prev) => ({ ...prev, brokerUrl: e.target.value }))
+                  }
+                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg font-mono focus:outline-none focus:ring-2 focus:ring-purple-400"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <div>
+                  <label className="text-[10px] font-bold text-slate-500 block mb-0.5">
+                    Username MQTT
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="mqtt_user"
+                    value={providerConfig.username || ''}
+                    onChange={(e) =>
+                      setProviderConfig((prev) => ({ ...prev, username: e.target.value }))
+                    }
+                    className="w-full px-2 py-1.5 text-xs bg-white border border-slate-200 rounded-lg font-mono focus:outline-none focus:ring-2 focus:ring-purple-400"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] font-bold text-slate-500 block mb-0.5">
+                    Password MQTT
+                  </label>
+                  <input
+                    type="password"
+                    placeholder="••••••"
+                    value={providerConfig.password || ''}
+                    onChange={(e) =>
+                      setProviderConfig((prev) => ({ ...prev, password: e.target.value }))
+                    }
+                    className="w-full px-2 py-1.5 text-xs bg-white border border-slate-200 rounded-lg font-mono focus:outline-none focus:ring-2 focus:ring-purple-400"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="text-[10px] font-bold text-slate-500 block mb-0.5">
+                  Command Topic (Publish Perintah)
+                </label>
+                <input
+                  type="text"
+                  placeholder="smarthome/kamar1/ac/set"
+                  value={providerConfig.commandTopic || ''}
+                  onChange={(e) =>
+                    setProviderConfig((prev) => ({ ...prev, commandTopic: e.target.value }))
+                  }
+                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg font-mono focus:outline-none focus:ring-2 focus:ring-purple-400"
+                />
+              </div>
+              <div>
+                <label className="text-[10px] font-bold text-slate-500 block mb-0.5">
+                  State Topic (Subscribe Status Real-Time)
+                </label>
+                <input
+                  type="text"
+                  placeholder="smarthome/kamar1/ac/state"
+                  value={providerConfig.stateTopic || ''}
+                  onChange={(e) =>
+                    setProviderConfig((prev) => ({ ...prev, stateTopic: e.target.value }))
+                  }
+                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg font-mono focus:outline-none focus:ring-2 focus:ring-purple-400"
+                />
+              </div>
+              <div>
+                <label className="text-[10px] font-bold text-slate-500 block mb-0.5">
+                  Availability / LWT Topic (Deteksi Mati Listrik / Offline)
+                </label>
+                <input
+                  type="text"
+                  placeholder="homeassistant/status"
+                  value={providerConfig.availabilityTopic || ''}
+                  onChange={(e) =>
+                    setProviderConfig((prev) => ({ ...prev, availabilityTopic: e.target.value }))
+                  }
+                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg font-mono focus:outline-none focus:ring-2 focus:ring-purple-400"
+                />
+                <span className="text-[9.5px] text-slate-400 block mt-0.5">
+                  Isi <code className="font-mono text-slate-500">homeassistant/status</code> agar jika VM Home Assistant mati, perangkat ikut terdeteksi Terputus.
+                </span>
+              </div>
+              <div>
+                <label className="text-[10px] font-bold text-slate-500 block mb-0.5">
+                  Format Payload
+                </label>
+                <select
+                  value={providerConfig.payloadFormat || 'JSON'}
+                  onChange={(e) =>
+                    setProviderConfig((prev) => ({ ...prev, payloadFormat: e.target.value }))
+                  }
+                  className="w-full px-2 py-1.5 text-xs bg-white border border-slate-200 rounded-lg font-mono"
+                >
+                  <option value="JSON">JSON ({"{\"state\":\"ON\",\"power\":true}"})</option>
+                  <option value="RAW">RAW String (ON / OFF / LOCK / UNLOCK)</option>
+                </select>
+              </div>
+            </div>
+          )}
 
           {/* Dynamic Form: HOME_ASSISTANT */}
           {providerType === 'HOME_ASSISTANT' && (
@@ -679,6 +854,151 @@ export const DeviceInspectorPanel: React.FC<DeviceInspectorPanelProps> = ({
             </div>
           )}
 
+          {/* CCTV / Visual Live Stream Source Configuration */}
+          {isVisualDevice && (
+            <div className="space-y-2 pt-2 border-t border-purple-200/60">
+              <div className="flex items-center justify-between">
+                <label className="text-[10.5px] font-bold text-slate-700 flex items-center gap-1.5">
+                  <Video className="w-3.5 h-3.5 text-blue-600" />
+                  <span>Sumber Video / Live Stream CCTV</span>
+                </label>
+                <span className="text-[9px] font-mono font-bold text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded border border-blue-200">
+                  {providerConfig.streamUrl === 'webcam://local'
+                    ? 'Webcam'
+                    : providerConfig.streamUrl
+                    ? providerConfig.streamFormat || 'AUTO'
+                    : 'Simulator'}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap gap-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setProviderConfig((prev) => ({
+                      ...prev,
+                      streamUrl: '',
+                      streamFormat: 'AUTO',
+                    }))
+                  }
+                  className={`px-2 py-1 rounded-lg text-[10px] font-bold border transition-all cursor-pointer ${
+                    !providerConfig.streamUrl
+                      ? 'bg-blue-600 text-white border-blue-600'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  Simulator CCTV
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setProviderConfig((prev) => ({
+                      ...prev,
+                      streamUrl: 'webcam://local',
+                      streamFormat: 'WEBCAM',
+                    }))
+                  }
+                  className={`px-2 py-1 rounded-lg text-[10px] font-bold border transition-all cursor-pointer ${
+                    providerConfig.streamUrl === 'webcam://local'
+                      ? 'bg-blue-600 text-white border-blue-600'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  Webcam Laptop
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setProviderConfig((prev) => ({
+                      ...prev,
+                      streamUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4',
+                      streamFormat: 'VIDEO',
+                    }))
+                  }
+                  className="px-2 py-1 rounded-lg text-[10px] font-bold border bg-white text-slate-600 border-slate-200 hover:bg-slate-50 cursor-pointer"
+                >
+                  Sample Video MP4
+                </button>
+              </div>
+
+              <div>
+                <label className="text-[10px] font-bold text-slate-500 block mb-0.5">
+                  Stream URL (MJPEG / MP4 / go2rtc / Webcam)
+                </label>
+                <input
+                  type="text"
+                  placeholder="http://192.168.1.50:8080/video atau webcam://local"
+                  value={providerConfig.streamUrl || ''}
+                  onChange={(e) =>
+                    setProviderConfig((prev) => ({ ...prev, streamUrl: e.target.value }))
+                  }
+                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg font-mono focus:outline-none focus:ring-2 focus:ring-purple-400"
+                />
+              </div>
+
+              <div>
+                <label className="text-[10px] font-bold text-slate-500 block mb-0.5">
+                  Format Stream
+                </label>
+                <select
+                  value={providerConfig.streamFormat || 'AUTO'}
+                  onChange={(e) =>
+                    setProviderConfig((prev) => ({ ...prev, streamFormat: e.target.value }))
+                  }
+                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg font-mono"
+                >
+                  <option value="AUTO">Auto Deteksi</option>
+                  <option value="WEBCAM">Webcam Lokal (Browser)</option>
+                  <option value="VIDEO">Video MP4 / WebM</option>
+                  <option value="MJPEG">MJPEG Live Stream (IP Webcam / ESP32-CAM)</option>
+                  <option value="IFRAME">WebRTC / Embed Iframe (go2rtc / MediaMTX)</option>
+                </select>
+              </div>
+            </div>
+          )}
+
+          {/* Supported Features Checklist (Disable / Gray out unsupported hardware features) */}
+          {providerType !== 'VIRTUAL' && controlMode !== 'POWER_PROXY' && capabilities.length > 0 && (
+            <div className="space-y-1.5 pt-2 border-t border-purple-200/60">
+              <label className="text-[10.5px] font-bold text-slate-600 block">
+                Fitur Didukung Perangkat IoT Ini:
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {capabilities.map((cap) => {
+                  const list: string[] | undefined = providerConfig.supportedFeatures;
+                  const isSupported = !Array.isArray(list) || list.includes(cap.property);
+                  return (
+                    <button
+                      key={cap.property}
+                      type="button"
+                      onClick={() => {
+                        const baseList = Array.isArray(list)
+                          ? list
+                          : capabilities.map((c) => c.property);
+                        const nextList = isSupported
+                          ? baseList.filter((p) => p !== cap.property)
+                          : [...baseList, cap.property];
+                        setProviderConfig((prev) => ({ ...prev, supportedFeatures: nextList }));
+                      }}
+                      className={`px-2 py-1 rounded-lg text-[10px] font-bold border transition-all cursor-pointer ${
+                        isSupported
+                          ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                          : 'bg-slate-100 text-slate-400 border-slate-200 line-through'
+                      }`}
+                      title={isSupported ? 'Klik untuk nonaktifkan jika alat tidak mendukung fitur ini' : 'Klik untuk aktifkan fitur ini'}
+                    >
+                      {isSupported ? '✓ ' : '✕ '}
+                      {cap.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[9.5px] text-slate-500 leading-snug">
+                Fitur yang dinonaktifkan akan tampil abu-abu (tidak bisa diklik) di menu kontrol.
+              </p>
+            </div>
+          )}
+
           {/* Connection Test Result Banner */}
           {testResult && (
             <div
@@ -742,7 +1062,7 @@ export const DeviceInspectorPanel: React.FC<DeviceInspectorPanelProps> = ({
                   });
                   setTestResult({
                     ok: true,
-                    message: 'Konfigurasi provider & mode kontrol berhasil disimpan.',
+                    message: 'Konfigurasi provider disimpan & status perangkat langsung disinkronkan.',
                   });
                 } catch (err: any) {
                   setTestResult({
@@ -759,9 +1079,24 @@ export const DeviceInspectorPanel: React.FC<DeviceInspectorPanelProps> = ({
             </button>
           </div>
         </div>
+        )}
 
-        {/* Dynamic Capabilities Configuration Section */}
-        {capabilities.length > 0 && (
+        {/* TAB 2: KONTROL & FITUR */}
+        {activeTab === 'controls' && (
+          <div className="space-y-3">
+            {isVisualDevice && (
+              <LiveVideoStreamPlayer
+                device={{
+                  ...device,
+                  configuration: config,
+                  providerConfig,
+                  status,
+                }}
+                compact
+                onControlDevice={onControlDevice}
+              />
+            )}
+            {capabilities.length > 0 ? (
           <div className="space-y-3 p-3.5 rounded-2xl bg-purple-50/40 border border-purple-200/80">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-1.5 text-xs font-bold text-purple-950">
@@ -775,18 +1110,40 @@ export const DeviceInspectorPanel: React.FC<DeviceInspectorPanelProps> = ({
                 </span>
               ) : (
                 <span className="text-[9px] font-bold text-purple-700 bg-purple-100 px-2 py-0.5 rounded-full">
-                  Dapat Dikontrol
+                  {controlMode === 'POWER_PROXY' ? 'Smart Plug (ON/OFF)' : 'Dapat Dikontrol'}
                 </span>
               )}
             </div>
 
+            {controlMode === 'POWER_PROXY' && (
+              <div className="px-2.5 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-[10.5px] font-medium">
+                🔌 Mode <strong>Smart Plug Proxy</strong> aktif: hanya kontrol daya ON/OFF yang ditampilkan.
+              </div>
+            )}
+
             <div className="space-y-3 pt-1">
               {capabilities.map((cap) => {
                 const val = config[cap.property] ?? cap.defaultValue;
+                const supportedList: string[] | undefined = providerConfig.supportedFeatures;
+                const isUnsupported =
+                  (controlMode === 'POWER_PROXY' && cap.controllable && cap.property !== 'power') ||
+                  (Array.isArray(supportedList) && !supportedList.includes(cap.property));
+
+                const wrapUnsupported = (node: React.ReactNode) => {
+                  if (!isUnsupported) return node;
+                  return (
+                    <div key={cap.property} className="relative opacity-45 grayscale pointer-events-none select-none">
+                      {node}
+                      <span className="absolute top-1.5 right-2 text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-200 text-slate-600">
+                        Tidak Didukung
+                      </span>
+                    </div>
+                  );
+                };
 
                 // 1. Read-Only Sensor Property
                 if (!cap.controllable) {
-                  return (
+                  return wrapUnsupported(
                     <div
                       key={cap.property}
                       className="p-2.5 rounded-xl bg-white border border-purple-200/60 flex items-center justify-between shadow-2xs"
@@ -819,7 +1176,7 @@ export const DeviceInspectorPanel: React.FC<DeviceInspectorPanelProps> = ({
                 // 2. Controllable: Boolean (Power, AutoLock, etc.)
                 if (cap.type === 'boolean') {
                   const isChecked = Boolean(val);
-                  return (
+                  return wrapUnsupported(
                     <div
                       key={cap.property}
                       className="p-2.5 rounded-xl bg-white border border-purple-200/60 flex items-center justify-between shadow-2xs"
@@ -855,7 +1212,7 @@ export const DeviceInspectorPanel: React.FC<DeviceInspectorPanelProps> = ({
                 // 3. Controllable: Number Range (Brightness, Target Temp, Color Temp)
                 if (cap.type === 'number') {
                   const numVal = Number(val ?? cap.defaultValue);
-                  return (
+                  return wrapUnsupported(
                     <div
                       key={cap.property}
                       className="p-2.5 rounded-xl bg-white border border-purple-200/60 space-y-1.5 shadow-2xs"
@@ -893,7 +1250,7 @@ export const DeviceInspectorPanel: React.FC<DeviceInspectorPanelProps> = ({
 
                 // 4. Controllable: Enum Options (AC Mode, Fan Speed, Lock State)
                 if (cap.type === 'enum' && cap.options) {
-                  return (
+                  return wrapUnsupported(
                     <div
                       key={cap.property}
                       className="p-2.5 rounded-xl bg-white border border-purple-200/60 space-y-1.5 shadow-2xs"
@@ -928,8 +1285,17 @@ export const DeviceInspectorPanel: React.FC<DeviceInspectorPanelProps> = ({
               })}
             </div>
           </div>
+          ) : (
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-center text-xs text-slate-500">
+              Perangkat ini belum memiliki parameter kontrol khusus.
+            </div>
+          )}
+          </div>
         )}
 
+        {/* TAB 1 CONTINUATION: LOKASI & KOORDINAT */}
+        {activeTab === 'general' && (
+          <>
         {/* Location / Room Name (Clean manual input) */}
         <div className="space-y-2 p-3 rounded-xl bg-slate-50 border border-slate-200/80">
           <div className="flex items-center gap-1.5 text-xs font-bold text-[#181829]">
@@ -981,23 +1347,25 @@ export const DeviceInspectorPanel: React.FC<DeviceInspectorPanelProps> = ({
             </div>
           </div>
         </div>
+          </>
+        )}
+      </div>
 
-        {/* Delete Device */}
-        <div className="pt-2">
-          <Button
-            variant="danger"
-            size="sm"
-            className="w-full text-xs gap-1.5"
-            onClick={() => {
-              if (window.confirm(`Hapus perangkat '${device.name}' dari denah?`)) {
-                onDeleteDevice(device.id);
-              }
-            }}
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            <span>Hapus Perangkat dari Denah</span>
-          </Button>
-        </div>
+      {/* Sticky Footer: Delete Device */}
+      <div className="p-3 border-t border-slate-100 bg-slate-50/60 shrink-0">
+        <Button
+          variant="danger"
+          size="sm"
+          className="w-full text-xs gap-1.5"
+          onClick={() => {
+            if (window.confirm(`Hapus perangkat '${device.name}' dari denah?`)) {
+              onDeleteDevice(device.id);
+            }
+          }}
+        >
+          <Trash2 className="w-3.5 h-3.5" />
+          <span>Hapus Perangkat dari Denah</span>
+        </Button>
       </div>
     </div>
   );
